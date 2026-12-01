@@ -1,0 +1,5 @@
+import type { AnyGameModule } from '../module'
+
+// 模块注册入口：每定义好一个模块，在这里 import 并加进数组。
+// 顺序无所谓，引擎会按 deps 自动排出执行顺序。
+export const modules: AnyGameModule[] = []
