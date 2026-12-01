@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "pnpm --filter @cg-game/web dev",
     "build": "pnpm --filter @cg-game/web build",
-    "test": "pnpm --filter @cg-game/engine test",
+    "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   }
 }

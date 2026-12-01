@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatRealmStatus } from '@cg-game/engine'
+import { ageLifespanText, formatNumber } from '../game/format'
+import { useGameStore } from '../game/store'
 
-const MENU_ITEMS = ['新游戏', '存档', '设置']
+const MENU_ITEM =
+  'flex min-h-11 w-full items-center px-4 text-sm text-ink no-underline hover:bg-line/50'
 
 export function TopBar() {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const game = useGameStore((s) => s.game)
+  const newGame = useGameStore((s) => s.newGame)
+
+  const startNewGame = () => {
+    setOpen(false)
+    if (window.confirm('确定开新游戏吗？当前进度和叙事将被清空。')) newGame()
+  }
 
   useEffect(() => {
     if (!open) return
@@ -37,12 +48,16 @@ export function TopBar() {
         </h1>
       </div>
 
-      <div className="hidden min-w-0 flex-1 justify-center sm:flex">
-        <div className="max-w-full truncate rounded-sm border border-dashed border-line px-4 py-1 text-xs tracking-widest text-ink-soft">
-          状态栏位 · 境界 / 时间
+      <div className="flex min-w-0 flex-1 justify-center" aria-label="状态栏">
+        <div className="flex max-w-full min-w-0 items-center gap-x-4 truncate text-xs tracking-widest text-ink-soft sm:text-sm">
+          <span data-testid="status-realm" className="truncate font-serif-cn text-ink">
+            {formatRealmStatus(game.realm)}
+          </span>
+          {/* 手机上只显示境界状态 */}
+          <span className="hidden whitespace-nowrap sm:inline">{ageLifespanText(game)}</span>
+          <span className="hidden whitespace-nowrap sm:inline">第 {formatNumber(game.time.year)} 年</span>
         </div>
       </div>
-      <div className="flex-1 sm:hidden" />
 
       <div ref={ref} className="relative">
         <button
@@ -62,19 +77,26 @@ export function TopBar() {
             role="menu"
             className="fade-in absolute top-full right-0 m-0 mt-1 w-44 list-none border border-line bg-paper-2 py-1 pl-0 shadow-lg"
           >
-            {MENU_ITEMS.map((label) => (
-              <li key={label} role="none">
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled
-                  className="flex min-h-11 w-full cursor-not-allowed items-center justify-between px-4 text-sm text-ink-soft opacity-70"
-                >
-                  <span>{label}</span>
-                  <span className="text-xs text-gold">待实现</span>
-                </button>
-              </li>
-            ))}
+            <li role="none">
+              <button type="button" role="menuitem" onClick={startNewGame} className={MENU_ITEM}>
+                新游戏
+              </button>
+            </li>
+            <li role="none">
+              <button
+                type="button"
+                role="menuitem"
+                disabled
+                className="flex min-h-11 w-full cursor-not-allowed items-center px-4 text-sm text-ink-soft opacity-70"
+              >
+                存档（已自动保存）
+              </button>
+            </li>
+            <li role="none">
+              <a role="menuitem" href="#/settings" onClick={() => setOpen(false)} className={MENU_ITEM}>
+                设置
+              </a>
+            </li>
           </ul>
         )}
       </div>

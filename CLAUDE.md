@@ -4,7 +4,11 @@ PC + 移动端的文字修仙游戏，用外部 LLM API 动态推演。
 
 ## 目录
 - `packages/engine`：纯 TS 引擎，不依赖界面，不构建，直接以源码导出。
-- `apps/web`：Vite + React 前端。
+- `packages/llm`：LLM 接入层（OpenAI 兼容协议、结构化输出校验与修复重试、流式、调用日志），公开契约在 `src/types.ts`，改导出签名前先查使用方。
+- `apps/web`：Vite + React 前端。设置页 `#/settings`，开发页 `#/dev`（模块自检、提示词调试、调用日志）。
+
+## LLM 配置
+开发时 key 写在 `apps/web/.env.local`（参考 `.env.example`，不提交），经 Vite 开发代理 `/api/llm` 注入，不进浏览器；设置页也支持直连自填 key。详见 `packages/llm/README.md`。
 
 ## 常用命令
 `pnpm install` / `pnpm dev` / `pnpm test` / `pnpm typecheck` / `pnpm build`

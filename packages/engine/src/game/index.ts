@@ -1,0 +1,173 @@
+import { hashSeed, nextRandom } from '../random'
+import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
+import {
+  REALM_NUMBERS,
+  attemptBreakthrough,
+  daoDeathRollback,
+  formatRealm,
+  gainExperience,
+  getRealm,
+  isDaoStepTimeUp,
+  isLifespanExhausted,
+  meditate,
+  realmPhase,
+  vergeLine,
+  type RealmState,
+} from '../modules/realm'
+
+export type { TimeState }
+
+export interface GameState {
+  version: 1
+  seed: string
+  /** 随机数状态（mulberry32），每次取随机数后更新 */
+  rng: number
+  time: TimeState
+  realm: RealmState
+  /** 道境当前这一步从哪一年开始 */
+  daoStepStartYear?: number
+  status: 'alive' | 'dead'
+  deathReason?: string
+}
+
+export interface GameEvent {
+  kind: 'narration' | 'system'
+  text: string
+}
+
+export interface ActionResult {
+  game: GameState
+  events: GameEvent[]
+}
+
+/** 暂时固定的道境步数。TODO：以后由「道」模块按所修之道的强度决定。 */
+const TEMP_DAO_STEPS = 9
+
+export function newGame(seed: string): GameState {
+  return {
+    version: 1,
+    seed,
+    rng: hashSeed(seed),
+    time: { ...INITIAL_TIME },
+    realm: { realmId: 'lianti', stage: 0, cultivation: 0 },
+    status: 'alive',
+  }
+}
+
+/** 当前境界的寿元上限；寿命无限返回 null */
+export function lifespanOf(game: GameState): number | null {
+  return REALM_NUMBERS[game.realm.realmId]?.lifespan ?? null
+}
+
+function assertAlive(game: GameState): void {
+  if (game.status === 'dead') throw new Error('主角已坐化，无法继续操作')
+}
+
+function isDao(realm: RealmState): boolean {
+  return getRealm(realm.realmId)?.flags.dynamicSteps === true
+}
+
+const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+
+/** 道境身死：回档神境初期 */
+function daoDeath(game: GameState, events: GameEvent[]): GameState {
+  events.push({ kind: 'system', text: '道境一步错，身死道消，回到神境初期' })
+  const next: GameState = { ...game, realm: daoDeathRollback() }
+  delete next.daoStepStartYear
+  return next
+}
+
+/** 打坐若干年（正整数）。寿元、道境步时限、临破线（到线自动出关）都会截断实际年数。 */
+export function meditateYears(game: GameState, years: number): ActionResult {
+  assertAlive(game)
+  if (!Number.isInteger(years) || years <= 0) throw new Error('打坐年数必须是正整数')
+  const events: GameEvent[] = []
+
+  let actual = years
+  const lifespan = lifespanOf(game)
+  const age = ageOf(game.time)
+  if (lifespan !== null) actual = Math.min(years, Math.max(0, lifespan - age))
+
+  // 道境：只走到这一步的时限那一年
+  if (isDao(game.realm) && game.daoStepStartYear !== undefined) {
+    const limit = REALM_NUMBERS['dao']?.stepTimeLimitYears
+    if (limit !== undefined) actual = Math.min(actual, Math.max(0, limit - (game.time.year - game.daoStepStartYear)))
+  }
+
+  const speed = REALM_NUMBERS[game.realm.realmId]?.meditationPerYear ?? 0
+  // 先按 0 年结算一次，拿到已晋升过小境界的状态和当前修炼状态
+  const settled = meditate(game.realm, 0)
+
+  if (speed > 0) {
+    if (settled.phase === 'cultivating') {
+      // 打坐到临破线就自动出关，不白白消耗寿元
+      actual = Math.min(actual, Math.ceil((vergeLine(settled.state) - settled.state.cultivation) / speed))
+    } else {
+      actual = 0
+    }
+  }
+
+  const m = meditate(game.realm, actual)
+  let next: GameState = { ...game, realm: m.state, time: advanceYears(game.time, actual) }
+
+  if (speed === 0) {
+    if (actual > 0) events.push({ kind: 'system', text: `闭关 ${actual} 年，此境界无法靠打坐增加修为` })
+  } else if (settled.phase === 'verge') {
+    events.push({ kind: 'system', text: '修为已达临破，无需再打坐，未消耗时间（需在外历练）' })
+  } else if (settled.phase === 'full') {
+    events.push({ kind: 'system', text: '修为已圆满，无需再打坐，未消耗时间，等待突破' })
+  } else if (actual > 0) {
+    const tail = m.phase === 'verge' ? '，已达临破，自动出关（需在外历练）' : ''
+    events.push({ kind: 'system', text: `闭关打坐 ${actual} 年，修为 +${fmt(m.gained)}${tail}` })
+  }
+
+  if (isDao(game.realm) && next.daoStepStartYear !== undefined && isDaoStepTimeUp(next.time.year - next.daoStepStartYear)) {
+    next = daoDeath(next, events)
+  } else if (isLifespanExhausted(next.realm.realmId, ageOf(next.time))) {
+    events.push({ kind: 'narration', text: '寿元耗尽，油尽灯枯，端坐而逝。' })
+    next = { ...next, status: 'dead', deathReason: '寿元耗尽，坐化' }
+  }
+  return { game: next, events }
+}
+
+/** 尝试突破下一个大境界（不花时间）。roll 可注入，缺省取种子随机数。 */
+export function breakthrough(game: GameState, options: { pillBonus?: number; roll?: number } = {}): ActionResult {
+  assertAlive(game)
+  let rng = game.rng
+  let roll = options.roll
+  if (roll === undefined) {
+    const [v, nextState] = nextRandom(rng)
+    roll = v
+    rng = nextState
+  }
+  // TODO：进入道境所需步数以后由「道」模块决定，暂时固定为 TEMP_DAO_STEPS
+  const result = attemptBreakthrough(game.realm, roll, { pillBonus: options.pillBonus ?? 0, daoSteps: TEMP_DAO_STEPS })
+  const events: GameEvent[] = []
+  let next: GameState = { ...game, rng, realm: result.state }
+  if (result.outcome === 'success') {
+    events.push({ kind: 'system', text: `突破成功，晋入 ${formatRealm(result.state)}` })
+    if (isDao(result.state)) next = { ...next, daoStepStartYear: game.time.year }
+  } else if (result.outcome === 'dropped') {
+    events.push({ kind: 'system', text: `突破失败，境界跌落至 ${formatRealm(result.state)}` })
+  } else {
+    events.push({ kind: 'system', text: '道境一步错，身死道消，回到神境初期' })
+    delete next.daoStepStartYear
+  }
+  return { game: next, events }
+}
+
+/** 外部经验（战斗、奇遇等）。道境里小境界（步）变了，这一步的计时重新开始。 */
+export function gainExternalExperience(game: GameState, amount: number, source: string): ActionResult {
+  assertAlive(game)
+  if (!(amount >= 0)) throw new Error('经验必须是非负数')
+  const before = game.realm
+  const r = gainExperience(before, amount)
+  const events: GameEvent[] = [{ kind: 'system', text: `${source}所得，修为 +${fmt(amount)}` }]
+  let next: GameState = { ...game, realm: r.state }
+  if (r.stagesGained > 0) {
+    events.push({ kind: 'system', text: `晋升 ${formatRealm(r.state)}` })
+    if (isDao(r.state)) next = { ...next, daoStepStartYear: game.time.year }
+  }
+  if (realmPhase(r.state) === 'full') events.push({ kind: 'system', text: '修为圆满，可以尝试突破' })
+  return { game: next, events }
+}

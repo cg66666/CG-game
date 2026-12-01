@@ -1,16 +1,14 @@
 import { useState } from 'react'
+import { useGameStore } from '../game/store'
 import { panels } from '../panels'
+import { DeathOverlay } from '../panels/RealmPanel'
 import { ActionBar } from './ActionBar'
-import { demoActions, demoEntries } from './demo'
+import { demoActions } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
 import { EmptySlot, PanelSlot, PanelView } from './PanelSlot'
 import { TopBar } from './TopBar'
-import type { NarrativeEntry } from './types'
 import { useLayout, type Layout } from './useLayout'
-
-let seq = 0
-const nextId = () => `e${++seq}-${Date.now()}`
 
 const GRID: Record<Layout, string> = {
   desktop: 'grid grid-cols-[280px_minmax(0,1fr)_300px]',
@@ -21,17 +19,10 @@ const GRID: Record<Layout, string> = {
 const ASIDE = 'min-h-0 overflow-y-auto overscroll-contain bg-paper-2/60'
 
 export function GameShell() {
-  const [entries, setEntries] = useState<NarrativeEntry[]>(demoEntries)
+  const entries = useGameStore((s) => s.entries)
+  const send = useGameStore((s) => s.sendAction)
   const [tab, setTab] = useState(PLAY_TAB)
   const layout = useLayout()
-
-  const send = (text: string) => {
-    setEntries((prev) => [
-      ...prev,
-      { id: nextId(), kind: 'action', text },
-      { id: nextId(), kind: 'system', text: '（推演尚未接入）' },
-    ])
-  }
 
   const mobile = layout === 'mobile'
   const showMain = !mobile || tab === PLAY_TAB
@@ -86,6 +77,7 @@ export function GameShell() {
       </div>
 
       {mobile && <MobileTabBar tab={tab} onChange={setTab} />}
+      <DeathOverlay />
     </div>
   )
 }

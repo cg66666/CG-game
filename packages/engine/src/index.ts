@@ -1,3 +1,8 @@
 export * from './module'
 export * from './registry'
 export { modules } from './modules'
+export * from './prompts'
+export * from './modules/realm'
+export * from './random'
+export * from './modules/time'
+export * from './game'

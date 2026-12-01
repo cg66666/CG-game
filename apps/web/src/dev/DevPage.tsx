@@ -1,39 +1,51 @@
-import { ModuleRegistry, modules, type AnyGameModule } from '@cg-game/engine'
+import { useState } from 'react'
+import { CallLogs } from './CallLogs'
+import { ModuleCheck } from './ModuleCheck'
+import { PromptDebug } from './PromptDebug'
 
-function resolve(): { list: AnyGameModule[]; error?: string } {
-  try {
-    return { list: new ModuleRegistry(modules).resolveOrder() }
-  } catch (e) {
-    return { list: [], error: e instanceof Error ? e.message : String(e) }
-  }
-}
+const TABS = [
+  { id: 'modules', label: '模块自检' },
+  { id: 'prompts', label: '提示词调试' },
+  { id: 'logs', label: '调用日志' },
+] as const
 
-/** 开发页（#/dev）：模块自检 */
+type TabId = (typeof TABS)[number]['id']
+
+/** 开发页（#/dev） */
 export function DevPage() {
-  const { list, error } = resolve()
+  const [tab, setTab] = useState<TabId>('modules')
   return (
-    <main className="mx-auto h-full max-w-180 overflow-y-auto p-4 leading-relaxed">
-      <p className="m-0 text-sm">
-        <a className="text-gold underline" href="#/">
-          ← 返回游戏
-        </a>
-      </p>
-      <h1 className="font-serif-cn text-2xl">开发页</h1>
-      <h2 className="font-serif-cn text-lg">已注册模块（{list.length}）</h2>
-      {error ? (
-        <p className="text-cinnabar">{error}</p>
-      ) : list.length === 0 ? (
-        <p>暂无模块，在 packages/engine/src/modules/index.ts 注册</p>
-      ) : (
-        <ul>
-          {list.map((m) => (
-            <li key={m.id}>
-              <strong>{m.name}</strong> <code>{m.id}</code>
-              {m.deps && m.deps.length > 0 && <span>（依赖：{m.deps.join('、')}）</span>}
-            </li>
+    <main className="h-full overflow-y-auto">
+      <div className="mx-auto max-w-5xl px-4 py-4 pb-[max(2rem,env(safe-area-inset-bottom))]">
+        <p className="m-0 flex items-center gap-4 text-sm">
+          <a className="inline-flex min-h-11 items-center text-gold underline" href="#/">
+            ← 返回游戏
+          </a>
+          <a className="inline-flex min-h-11 items-center text-gold underline" href="#/settings">
+            设置
+          </a>
+        </p>
+        <h1 className="m-0 mb-2 font-serif-cn text-2xl tracking-widest">开发页</h1>
+        <div role="tablist" className="mb-4 flex overflow-x-auto border-b border-line">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              onClick={() => setTab(t.id)}
+              className={`min-h-11 shrink-0 flex-1 border-b-2 px-3 text-sm tracking-widest whitespace-nowrap sm:flex-none ${
+                tab === t.id ? 'border-cinnabar text-cinnabar' : 'border-transparent text-ink-soft'
+              }`}
+            >
+              {t.label}
+            </button>
           ))}
-        </ul>
-      )}
+        </div>
+        {tab === 'modules' && <ModuleCheck />}
+        {tab === 'prompts' && <PromptDebug />}
+        {tab === 'logs' && <CallLogs />}
+      </div>
     </main>
   )
 }

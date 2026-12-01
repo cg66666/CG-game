@@ -1,17 +1,25 @@
 import { useEffect, useState } from 'react'
 import { DevPage } from './dev/DevPage'
+import { SettingsPage } from './settings/SettingsPage'
 import { GameShell } from './shell/GameShell'
 
-const isDev = () => window.location.hash === '#/dev'
+type Route = 'dev' | 'settings' | 'game'
+
+const getRoute = (): Route => {
+  const h = window.location.hash
+  return h === '#/dev' ? 'dev' : h === '#/settings' ? 'settings' : 'game'
+}
 
 export default function App() {
-  const [dev, setDev] = useState(isDev)
+  const [route, setRoute] = useState(getRoute)
 
   useEffect(() => {
-    const onChange = () => setDev(isDev())
+    const onChange = () => setRoute(getRoute())
     window.addEventListener('hashchange', onChange)
     return () => window.removeEventListener('hashchange', onChange)
   }, [])
 
-  return dev ? <DevPage /> : <GameShell />
+  if (route === 'dev') return <DevPage />
+  if (route === 'settings') return <SettingsPage />
+  return <GameShell />
 }
