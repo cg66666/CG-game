@@ -15,6 +15,7 @@ import { nextRandom } from '../random'
 import type { GameState } from './index'
 import type { Item } from './item'
 import { isArtifactExpired, type ArtifactEffect } from './items'
+import { techniqueAttributeBonus } from './techniques'
 
 export type AttrKey = 'atk' | 'def' | 'agi' | 'spi'
 export type Attributes = Record<AttrKey, number>
@@ -77,8 +78,8 @@ export function attributeBonusOf(item: Item, playerRealmId: string): { key: Attr
   return { key, value: realmFloorPower(item.grade) * ATTRIBUTES.attrItemRatio }
 }
 
-/** 主角当前的属性：基础值、行囊里属性实物的加成、合计 */
-export function playerAttributes(game: Pick<GameState, 'realm' | 'inventory'>): {
+/** 主角当前的属性：基础值、行囊里属性实物和属性型功法（已入门的，不论是否挂载）的加成、合计 */
+export function playerAttributes(game: Pick<GameState, 'realm' | 'inventory'> & Partial<Pick<GameState, 'techniques'>>): {
   base: Attributes
   bonus: Attributes
   total: Attributes
@@ -87,6 +88,10 @@ export function playerAttributes(game: Pick<GameState, 'realm' | 'inventory'>): 
   const bonus: Attributes = { atk: 0, def: 0, agi: 0, spi: 0 }
   for (const item of game.inventory) {
     const b = attributeBonusOf(item, game.realm.realmId)
+    if (b) bonus[b.key] += b.value
+  }
+  for (const tech of game.techniques ?? []) {
+    const b = techniqueAttributeBonus(tech)
     if (b) bonus[b.key] += b.value
   }
   const total: Attributes = {

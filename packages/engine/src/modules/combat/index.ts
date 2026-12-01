@@ -5,6 +5,10 @@ import {
   DEFAULT_DAO_STEPS,
   EFFECT_LABELS,
   ITEMS,
+  TECHNIQUE_EFFECT_LABELS,
+  TECHNIQUE_TYPE_LABELS,
+  rollTechniqueTraits,
+  techniqueTypeOf,
   ARTIFACT_NOTES,
   artifactEvent,
   clampYears,
@@ -23,6 +27,7 @@ import {
   type GameEvent,
   type GameState,
   type Item,
+  type Triggered,
   type ItemCategory,
   type ItemData,
   type ItemEffect,
@@ -58,6 +63,9 @@ export interface BattlePlan {
   /** 战利品的类别（消耗品 / 实物）和效果，掉落时由代码决定；AI 只写外观和来历 */
   lootCategory?: ItemCategory
   lootEffect?: ItemEffect
+  /** 战利品是功法（lootEffect = 'technique'）时的具体效果和适合度（学习成功率），掉落时掷定 */
+  lootTechniqueEffect?: ArtifactEffect
+  lootCompatibility?: number
   /** 敌人是否带战利品（= lootGrade 有值） */
   hasLoot: boolean
 }
@@ -142,6 +150,13 @@ function pickKey<K extends string>(weights: Record<K, number>, rng: number): [K,
 export function lootPromptText(plan: BattlePlan): string {
   if (!plan.lootGrade) return '无'
   const parts = [`有，品级：${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}`]
+  if (plan.lootEffect === 'technique' && plan.lootTechniqueEffect) {
+    // 如「类别：实物·功法（被动型），效果：战斗中有几率提高胜率」
+    const effect = plan.lootTechniqueEffect
+    parts.push(`类别：实物·功法（${TECHNIQUE_TYPE_LABELS[techniqueTypeOf(effect)]}）`)
+    parts.push(`效果：${TECHNIQUE_EFFECT_LABELS[effect] ?? EFFECT_LABELS[effect]}`)
+    return parts.join('，')
+  }
   if (plan.lootCategory) parts.push(`类别：${CATEGORY_LABELS[plan.lootCategory]}`)
   if (plan.lootEffect) parts.push(`效果：${EFFECT_LABELS[plan.lootEffect]}`)
   return parts.join('，')
@@ -164,8 +179,11 @@ function pickOne<T>(list: readonly T[], rng: number): [T, number] {
   return [list[Math.min(list.length - 1, Math.floor(v * list.length))]!, next]
 }
 
-/** 掷出这一场战斗的安排：对手强弱、敌人境界、灵感词、抉择次数及各次是否限时。随机数状态写回返回的 game。 */
-export function planBattle(game: GameState): { plan: BattlePlan; game: GameState } {
+/**
+ * 掷出这一场战斗的安排：对手强弱、敌人境界、灵感词、抉择次数及各次是否限时。随机数状态写回返回的 game。
+ * options.terrain 指定地形（游历事件、在所在地历练用）；不传时从词库随机抽（两种情况消耗的随机数一样多）。
+ */
+export function planBattle(game: GameState, options: { terrain?: string } = {}): { plan: BattlePlan; game: GameState } {
   if (game.status === 'dead') throw new Error('主角已坐化，无法外出历练')
 
   const [count, r1] = pickWeighted(COMBAT.choiceCountWeights, game.rng)
@@ -175,7 +193,8 @@ export function planBattle(game: GameState): { plan: BattlePlan; game: GameState
   )
   const offset = COMBAT.offsetWeights[offsetIndex]!.offset
   const [kind, r3] = pickOne(ENEMY_KINDS, r2)
-  const [terrain, r4] = pickOne(TERRAINS, r3)
+  const [pickedTerrain, r4] = pickOne(TERRAINS, r3)
+  const terrain = options.terrain ?? pickedTerrain
   const [element, r5] = pickOne(ELEMENTS, r4)
 
   let rng = r5
@@ -198,12 +217,21 @@ export function planBattle(game: GameState): { plan: BattlePlan; game: GameState
   let rngAfter = r6
   let lootCategory: ItemCategory | undefined
   let lootEffect: ItemEffect | undefined
+  let lootTechniqueEffect: ArtifactEffect | undefined
+  let lootCompatibility: number | undefined
   if (lootGrade !== undefined) {
     ;[lootCategory, rngAfter] = pickKey(ITEMS.categoryWeights, rngAfter)
     ;[lootEffect, rngAfter] =
       lootCategory === 'consumable'
         ? pickKey(ITEMS.consumableEffectWeights, rngAfter)
         : pickKey(ITEMS.artifactEffectWeights, rngAfter)
+    // 功法是实物里的一种；掉出功法时再掷类型、具体效果和适合度
+    if (lootEffect === 'technique') {
+      const [traits, r2] = rollTechniqueTraits(rngAfter)
+      rngAfter = r2
+      lootTechniqueEffect = traits.effect
+      lootCompatibility = traits.compatibility
+    }
   }
 
   const plan: BattlePlan = {
@@ -220,6 +248,8 @@ export function planBattle(game: GameState): { plan: BattlePlan; game: GameState
   if (lootGrade !== undefined) plan.lootGrade = lootGrade
   if (lootCategory !== undefined) plan.lootCategory = lootCategory
   if (lootEffect !== undefined) plan.lootEffect = lootEffect
+  if (lootTechniqueEffect !== undefined) plan.lootTechniqueEffect = lootTechniqueEffect
+  if (lootCompatibility !== undefined) plan.lootCompatibility = lootCompatibility
   return { plan, game: { ...game, rng: rngAfter } }
 }
 
@@ -248,7 +278,7 @@ export function battlePowerText(game: GameState, plan: BattlePlan): string {
 }
 
 /** 触发的战斗实物（combatWin）给这一战所有胜负掷骰增加的胜率 */
-export function combatWinBonus(triggered: Item[]): number {
+export function combatWinBonus(triggered: Triggered[]): number {
   return countEffect(triggered, 'combatWin') * ITEMS.combatWinBonus
 }
 
@@ -256,7 +286,7 @@ export function combatWinBonus(triggered: Item[]): number {
  * 这一战中真正发挥了作用的实物：combatWin 总是算；combatExp 只在胜利时；combatGuard 只在落败时。
  * 用于事件和结局叙事的「发动的宝物」。
  */
-export function activeArtifacts(triggered: Item[], outcome: BattleOutcome): Item[] {
+export function activeArtifacts<T extends Triggered>(triggered: T[], outcome: BattleOutcome): T[] {
   return triggered.filter(
     (i) =>
       i.effect === 'combatWin' ||
@@ -265,11 +295,11 @@ export function activeArtifacts(triggered: Item[], outcome: BattleOutcome): Item
   )
 }
 
-/** 填进 narrate-ending.md 的 artifacts 变量：每行一件，如「玄龟甲：落败时护住修为」；没有就填「（无）」 */
-export function artifactsPromptText(triggered: Item[], outcome: BattleOutcome): string {
+/** 填进 narrate-ending.md 的 artifacts 变量：每行一件，如「玄龟甲：落败时护住修为」，功法写成「《XX》：效果说明」；没有就填「（无）」 */
+export function artifactsPromptText(triggered: Triggered[], outcome: BattleOutcome): string {
   const list = activeArtifacts(triggered, outcome)
   if (list.length === 0) return '（无）'
-  return list.map((i) => `${i.name}：${ARTIFACT_NOTES[i.effect as ArtifactEffect].story}`).join('\n')
+  return list.map((i) => `${i.source === 'technique' ? `《${i.name}》` : i.name}：${ARTIFACT_NOTES[i.effect as ArtifactEffect].story}`).join('\n')
 }
 
 /**
@@ -285,7 +315,7 @@ export function resolveBattle(
   plan: BattlePlan,
   answers: boolean[],
   game: GameState,
-  triggered: Item[] = [],
+  triggered: Triggered[] = [],
 ): { outcome: BattleOutcome; game: GameState } {
   if (answers.length !== plan.choices.length) throw new Error('抉择答案数量与安排的抉择数不一致')
   const bonus = combatWinBonus(triggered)
@@ -321,7 +351,7 @@ export function applyBattleResult(
   plan: BattlePlan,
   outcome: BattleOutcome,
   loot?: ItemData,
-  triggered: Item[] = [],
+  triggered: Triggered[] = [],
 ): ActionResult {
   if (game.status === 'dead') throw new Error('主角已坐化，无法结算战斗')
   const events: GameEvent[] = []
@@ -353,6 +383,8 @@ export function applyBattleResult(
         grade: plan.lootGrade,
         category: plan.lootCategory ?? 'artifact',
         effect: plan.lootEffect ?? null,
+        ...(plan.lootTechniqueEffect !== undefined ? { techniqueEffect: plan.lootTechniqueEffect } : {}),
+        ...(plan.lootCompatibility !== undefined ? { compatibility: plan.lootCompatibility } : {}),
       }
       won = { ...won, rng: rng2, inventory: [...won.inventory, item] }
       events.push({ kind: 'system', text: `获得战利品：${loot.name}（${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}·${loot.kind}）` })

@@ -10,7 +10,8 @@ import {
   artifactsPromptText,
   battlePowerText,
   lootPromptText,
-  rollArtifacts,
+  locationTerrainText,
+  rollPassives,
   OUTCOME_LABELS,
   parsePrompt,
   planBattle,
@@ -148,13 +149,24 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-async function runBattle(ctrl: AbortController, prompts: Record<PromptKey, LoadedPrompt>): Promise<void> {
+/** 开战的选项 */
+export interface StartBattleOptions {
+  /** 预先定好的安排（游历事件选择参加后传入）；不传就在当前所在地现掷一场 */
+  plan?: BattlePlan
+}
+
+async function runBattle(
+  ctrl: AbortController,
+  prompts: Record<PromptKey, LoadedPrompt>,
+  given: BattlePlan | undefined,
+): Promise<void> {
   const signal = ctrl.signal
   const client = getLlmClient()
 
-  // 1. 定好这一场的安排；随机数状态立即写回，作废后再来也不会重复同一场
-  const planned = planBattle(store().game)
-  store().setGame(planned.game)
+  // 1. 定好这一场的安排；随机数状态立即写回，作废后再来也不会重复同一场。
+  // 游历事件的安排在掷事件时已经定好、随机数也已写回，这里直接用；主动历练取当前所在格子的地形
+  const planned = given ? { plan: given, game: store().game } : planBattle(store().game, { terrain: locationTerrainText(store().game) })
+  if (!given) store().setGame(planned.game)
   const plan: BattlePlan = planned.plan
   const { game } = planned
   const base = {
@@ -249,8 +261,8 @@ async function runBattle(ctrl: AbortController, prompts: Record<PromptKey, Loade
 
   // 4. 判定结果，写结局
   patchCombat(ctrl, { phase: 'ending', choice: undefined })
-  // 这一战触发的实物（各自独立掷骰），再按它们的加成判定结果
-  const rolled = rollArtifacts(store().game, 'combat')
+  // 这一战触发的实物和被动功法（各自独立掷骰），再按它们的加成判定结果
+  const rolled = rollPassives(store().game, 'combat')
   const resolved = resolveBattle(plan, answers, rolled.game, rolled.triggered)
   await streamNarration(
     client,
@@ -276,10 +288,13 @@ async function runBattle(ctrl: AbortController, prompts: Record<PromptKey, Loade
   store().commitResult(applyBattleResult(resolved.game, plan, resolved.outcome, plan.hasLoot ? enemy.loot : undefined, rolled.triggered))
 }
 
-/** 外出历练：开始一场战斗。已在战斗中、已坐化、设置不可用时不开打。 */
-export async function startBattle(): Promise<void> {
+/**
+ * 开始一场战斗：外出历练（在当前所在地主动寻找战斗）或游历事件（传入预先定好的 plan）。
+ * 已在战斗中、事件待选择中、生成地图中、已坐化、设置不可用时不开打。
+ */
+export async function startBattle(options: StartBattleOptions = {}): Promise<void> {
   const st = store()
-  if (st.combat || st.game.status === 'dead') return
+  if (st.combat || st.pendingEvent || st.mapProgress || st.game.status === 'dead') return
 
   let prompts: Record<PromptKey, LoadedPrompt>
   try {
@@ -299,7 +314,7 @@ export async function startBattle(): Promise<void> {
   const ctrl = new AbortController()
   st.setCombat({ phase: 'preparing', abort: ctrl })
   try {
-    await runBattle(ctrl, prompts)
+    await runBattle(ctrl, prompts, options.plan)
   } catch (e) {
     // 开新游戏打断的：状态已清空，不再追加提示
     if (store().combat?.abort !== ctrl) return

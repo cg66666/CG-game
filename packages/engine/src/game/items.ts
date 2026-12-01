@@ -22,7 +22,8 @@ export type ArtifactEffect =
   | 'attrDef'
   | 'attrAgi'
   | 'attrSpi'
-export type ItemEffect = ConsumableEffect | ArtifactEffect
+/** 功法是实物里的一种（effect = 'technique'）：具体的类型、效果、适合度见 Item.techniqueEffect / compatibility 和 techniques.ts */
+export type ItemEffect = ConsumableEffect | ArtifactEffect | 'technique'
 /** 实物挂在哪个模块上；passive 是常驻（属性实物），不需要触发 */
 export type ArtifactModule = 'combat' | 'meditation' | 'social' | 'passive'
 
@@ -45,6 +46,7 @@ export const ARTIFACT_MODULES: Record<ArtifactEffect, ArtifactModule> = {
 export const ARTIFACT_MODULE_LABELS: Record<ArtifactModule, string> = { combat: '实战', meditation: '打坐', social: '交友', passive: '常驻' }
 
 export const EFFECT_LABELS: Record<ItemEffect, string> = {
+  technique: '功法，参悟后挂载修炼',
   exp: '服用后增加修为',
   breakthrough: '服用后提高下一次突破的成功率',
   heal: '服用后下一次落败不必养伤',
@@ -75,20 +77,22 @@ export const ARTIFACT_NOTES: Record<ArtifactEffect, { event: string; story: stri
 
 export const ITEMS = {
   /** 战利品是消耗品还是实物的权重 */
-  categoryWeights: { consumable: 0.6, artifact: 0.4 } satisfies Record<ItemCategory, number>,
+  categoryWeights: { consumable: 0.6, artifact: 0.4 } satisfies Record<'consumable' | 'artifact', number>,
   consumableEffectWeights: { exp: 0.5, breakthrough: 0.3, heal: 0.2 } satisfies Record<ConsumableEffect, number>,
   // 交友模块接入前不掉；四种属性实物各 0.1，其余按比例缩小（合计 1）
   artifactEffectWeights: {
-    combatWin: 0.15,
-    combatExp: 0.15,
-    combatGuard: 0.12,
-    meditationExp: 0.18,
+    combatWin: 0.1275,
+    combatExp: 0.1275,
+    combatGuard: 0.102,
+    meditationExp: 0.153,
     socialFavor: 0,
-    attrAtk: 0.1,
-    attrDef: 0.1,
-    attrAgi: 0.1,
-    attrSpi: 0.1,
-  } satisfies Record<ArtifactEffect, number>,
+    attrAtk: 0.085,
+    attrDef: 0.085,
+    attrAgi: 0.085,
+    attrSpi: 0.085,
+    // 功法（草稿）：实物里掉率较低的一种，约占战利品的 6%；掉出后再按 techniques.ts 的 TECHNIQUES 掷类型、效果和适合度
+    technique: 0.15,
+  } satisfies Record<ArtifactEffect | 'technique', number>,
   /** 修为丹：当前小境界所需修为 × 此比例 ×（1 + 品级高出的大境界数）；品级低于主角时 × 0.5^低的境界数 */
   expRatio: 0.15,
   /** 破境丹：+此值 ×（1 + 高出数）；低于时 × 0.5^低的数；可叠加，下一次突破时全部用掉（最终仍受 maxRate 上限） */
@@ -129,12 +133,12 @@ export function isConsumable(item: Item): boolean {
 
 /** 实物是否已失效：品级低于主角当前大境界。没有效果的实物也算无效（返回 false，由界面写「无效果」）。 */
 export function isArtifactExpired(item: Item, playerRealmId: string): boolean {
-  return item.category === 'artifact' && gradeDelta(item.grade, playerRealmId) < 0
+  return item.category === 'artifact' && item.effect !== 'technique' && gradeDelta(item.grade, playerRealmId) < 0
 }
 
 /** 实物触发概率：低于主角大境界返回 0（失效）；否则 min(基础 + 每境 × 高出数, 上限)。消耗品、无效果的实物和常驻的属性实物（不需要触发）返回 0。 */
 export function artifactTriggerChance(item: Item, playerRealmId: string): number {
-  if (item.category !== 'artifact' || item.effect === null) return 0
+  if (item.category !== 'artifact' || item.effect === null || item.effect === 'technique') return 0
   if (ARTIFACT_MODULES[item.effect as ArtifactEffect] === 'passive') return 0
   const d = gradeDelta(item.grade, playerRealmId)
   if (d < 0) return 0
@@ -158,7 +162,7 @@ export function rollArtifacts(game: GameState, module: ArtifactModule): { trigge
   let rng = game.rng
   const triggered: Item[] = []
   for (const item of game.inventory) {
-    if (item.category !== 'artifact' || item.effect === null) continue
+    if (item.category !== 'artifact' || item.effect === null || item.effect === 'technique') continue
     if (ARTIFACT_MODULES[item.effect as ArtifactEffect] !== module) continue
     const chance = artifactTriggerChance(item, game.realm.realmId)
     if (chance <= 0) continue
@@ -170,6 +174,6 @@ export function rollArtifacts(game: GameState, module: ArtifactModule): { trigge
 }
 
 /** 触发的实物里属于某种效果的有几件 */
-export function countEffect(triggered: Item[], effect: ArtifactEffect): number {
+export function countEffect(triggered: { effect: ItemEffect | null }[], effect: ArtifactEffect): number {
   return triggered.filter((i) => i.effect === effect).length
 }

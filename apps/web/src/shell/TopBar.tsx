@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatRealmStatus } from '@cg-game/engine'
+import { formatRealmStatus, locationLabel } from '@cg-game/engine'
 import { ageLifespanText, formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 
@@ -56,6 +56,12 @@ export function TopBar() {
           {/* 手机上只显示境界状态 */}
           <span className="hidden whitespace-nowrap sm:inline">{ageLifespanText(game)}</span>
           <span className="hidden whitespace-nowrap sm:inline">第 {formatNumber(game.time.year)} 年</span>
+          {/* 手机上省略当前位置 */}
+          {locationLabel(game) && (
+            <span data-testid="status-location" className="hidden whitespace-nowrap sm:inline">
+              {locationLabel(game)}
+            </span>
+          )}
         </div>
       </div>
 

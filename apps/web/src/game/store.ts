@@ -3,18 +3,21 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
 import {
   breakthrough as engineBreakthrough,
   gainExternalExperience,
+  learnTechnique as engineLearnTechnique,
   meditateYears,
+  setTechniqueMounted,
   newGame as engineNewGame,
   upgradeSavedGame,
   useItem as engineUseItem,
   type ActionResult,
   type GameEvent,
   type GameState,
+  type TravelEvent,
 } from '@cg-game/engine'
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 4
+export const SAVE_VERSION = 6
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -82,17 +85,32 @@ export interface CombatUi {
   choice?: CombatChoiceUi
 }
 
+/** 地图生成进度（只在内存里）：遮罩显示「天地初开……（1/3）」 */
+export interface MapProgress {
+  title: string
+  done: number
+  total: number
+}
+
 interface GameStore {
   game: GameState
   entries: NarrativeEntry[]
   /** 正在进行的战斗；null 表示没有战斗 */
   combat: CombatUi | null
+  /** 正在生成地图；null 表示没有（不存档） */
+  mapProgress: MapProgress | null
+  /** 游历途中遇到的、等玩家选择参不参加的事件（不存档，刷新页面等于绕道而行） */
+  pendingEvent: TravelEvent | null
   /** 打坐若干年 */
   meditate: (years: number) => void
   /** 尝试突破 */
   breakthrough: () => void
   /** 使用行囊里的消耗品 */
   consumeItem: (itemId: string) => void
+  /** 参悟行囊里的功法 */
+  learnTechnique: (itemId: string) => void
+  /** 挂载 / 卸下功法 */
+  mountTechnique: (techId: string, mounted: boolean) => void
   /** 外部经验（调试按钮用，以后战斗、奇遇接入） */
   gainExp: (amount: number) => void
   /** 玩家输入或点选的行动（推演尚未接入，只追加条目） */
@@ -111,6 +129,10 @@ interface GameStore {
   commitResult: (result: ActionResult) => void
   /** 设置战斗界面状态 */
   setCombat: (combat: CombatUi | null) => void
+  /** 设置地图生成进度 */
+  setMapProgress: (p: MapProgress | null) => void
+  /** 设置待选择的游历事件 */
+  setPendingEvent: (e: TravelEvent | null) => void
   /** 玩家选了抉择的第几项 */
   answerChoice: (index: number) => void
 }
@@ -135,6 +157,8 @@ export const useGameStore = create<GameStore>()(
       return {
         ...freshState(),
         combat: null,
+        mapProgress: null,
+        pendingEvent: null,
         // 战斗期间所有会改变游戏状态的操作都不响应
         meditate: (years) => {
           if (!get().combat) run((g) => meditateYears(g, years))
@@ -145,6 +169,12 @@ export const useGameStore = create<GameStore>()(
         consumeItem: (itemId) => {
           if (!get().combat) run((g) => engineUseItem(g, itemId))
         },
+        learnTechnique: (itemId) => {
+          if (!get().combat) run((g) => engineLearnTechnique(g, itemId))
+        },
+        mountTechnique: (techId, mounted) => {
+          if (!get().combat) run((g) => setTechniqueMounted(g, techId, mounted))
+        },
         gainExp: (amount) => {
           if (!get().combat) run((g) => gainExternalExperience(g, amount, '历练'))
         },
@@ -154,7 +184,7 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null })
+          set({ ...freshState(), combat: null, pendingEvent: null })
         },
         appendEntry: (kind, text) => set((s) => ({ entries: [...s.entries, entry(kind, text)].slice(-MAX_ENTRIES) })),
         updateLastEntry: (text) =>
@@ -165,6 +195,8 @@ export const useGameStore = create<GameStore>()(
         setGame: (game) => set({ game }),
         commitResult: (r) => set((s) => ({ game: r.game, entries: [...s.entries, ...toEntries(r.events)].slice(-MAX_ENTRIES) })),
         setCombat: (combat) => set({ combat }),
+        setMapProgress: (mapProgress) => set({ mapProgress }),
+        setPendingEvent: (pendingEvent) => set({ pendingEvent }),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
       }
     },
@@ -173,7 +205,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

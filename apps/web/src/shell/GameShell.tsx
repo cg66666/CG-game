@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { CombatPanel } from '../combat/CombatPanel'
 import { startBattle } from '../combat/flow'
 import { useGameStore } from '../game/store'
+import { MapProgressOverlay } from '../map/MapProgressOverlay'
+import { TravelEventCard } from '../map/TravelEventCard'
+import { useMapSync } from '../map/flow'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
 import { ActionBar } from './ActionBar'
@@ -25,6 +28,8 @@ export function GameShell() {
   const sendAction = useGameStore((s) => s.sendAction)
   const combatPhase = useGameStore((s) => s.combat?.phase ?? null)
   const inCombat = combatPhase !== null
+  const hasPendingEvent = useGameStore((s) => s.pendingEvent !== null)
+  useMapSync()
   // 「外出历练」选项走战斗流程，其余文字仍是占位
   const send = (text: string) => (text === ENTER_COMBAT ? void startBattle() : sendAction(text))
   const [tab, setTab] = useState(PLAY_TAB)
@@ -32,10 +37,10 @@ export function GameShell() {
 
   const mobile = layout === 'mobile'
 
-  // 手机上战斗开始（可能从「境界」标签发起）或进入下一阶段时，切回「推演」标签
+  // 手机上战斗开始（可能从「境界」「地图」标签发起）、进入下一阶段或游历遇到事件时，切回「推演」标签
   useEffect(() => {
-    if (mobile && combatPhase !== null) setTab(PLAY_TAB)
-  }, [mobile, combatPhase])
+    if (mobile && (combatPhase !== null || hasPendingEvent)) setTab(PLAY_TAB)
+  }, [mobile, combatPhase, hasPendingEvent])
   const showMain = !mobile || tab === PLAY_TAB
   const activePanel = panels.find((p) => p.id === tab)
 
@@ -54,7 +59,7 @@ export function GameShell() {
         {showMain && (
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             <NarrativeView entries={entries} />
-            {inCombat ? <CombatPanel /> : <ActionBar actions={demoActions} onSubmit={send} />}
+            {inCombat ? <CombatPanel /> : hasPendingEvent ? <TravelEventCard /> : <ActionBar actions={demoActions} onSubmit={send} />}
           </main>
         )}
 
@@ -89,6 +94,7 @@ export function GameShell() {
 
       {mobile && <MobileTabBar tab={tab} onChange={setTab} />}
       <DeathOverlay />
+      <MapProgressOverlay />
     </div>
   )
 }

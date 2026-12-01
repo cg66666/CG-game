@@ -5,6 +5,9 @@ import {
   ARTIFACT_MODULE_LABELS,
   CATEGORY_LABELS,
   EFFECT_LABELS,
+  TECHNIQUE_EFFECT_LABELS,
+  TECHNIQUE_TYPE_LABELS,
+  techniqueTypeOf,
   artifactTriggerChance,
   attributeBonusOf,
   consumableValue,
@@ -34,9 +37,11 @@ function ItemCard({ item }: { item: Item }) {
   const game = useGameStore((s) => s.game)
   const busy = useGameStore((s) => s.combat !== null)
   const consumeItem = useGameStore((s) => s.consumeItem)
+  const learnTechnique = useGameStore((s) => s.learnTechnique)
   const realmId = game.realm.realmId
   const consumable = item.category === 'consumable'
-  const expired = !consumable && isArtifactExpired(item, realmId)
+  const isTechnique = item.effect === 'technique'
+  const expired = !consumable && !isTechnique && isArtifactExpired(item, realmId)
   const dead = game.status === 'dead'
 
   return (
@@ -54,6 +59,18 @@ function ItemCard({ item }: { item: Item }) {
 
       {item.effect === null ? (
         <p className="m-0 mt-1 text-xs text-ink-soft">无效果</p>
+      ) : isTechnique && item.techniqueEffect ? (
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1 text-xs leading-relaxed">
+            <div className="text-ink-soft" data-testid="technique-meta">
+              功法 · {TECHNIQUE_TYPE_LABELS[techniqueTypeOf(item.techniqueEffect)]} · 适合度 {Math.round((item.compatibility ?? 0) * 100)}%
+            </div>
+            <div className="text-ink">{TECHNIQUE_EFFECT_LABELS[item.techniqueEffect] ?? EFFECT_LABELS[item.techniqueEffect]}</div>
+          </div>
+          <button type="button" className={BTN} disabled={dead || busy} onClick={() => learnTechnique(item.id)}>
+            参悟
+          </button>
+        </div>
       ) : consumable ? (
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <div className="min-w-0 flex-1 text-xs leading-relaxed">
@@ -105,7 +122,7 @@ function Group({ title, items }: { title: string; items: Item[] }) {
   )
 }
 
-/** 行囊：消耗品可以使用；实物被动生效，按当前所在的模块各自掷骰触发。 */
+/** 行囊：消耗品可以使用；功法要先参悟才能修炼；实物被动生效，按当前所在的模块各自掷骰触发。 */
 export function InventoryPanel() {
   const inventory = useGameStore((s) => s.game.inventory)
   if (inventory.length === 0) {
@@ -114,7 +131,8 @@ export function InventoryPanel() {
   return (
     <div className="flex flex-col gap-4">
       <Group title={CATEGORY_LABELS.consumable} items={inventory.filter((i) => i.category === 'consumable')} />
-      <Group title={CATEGORY_LABELS.artifact} items={inventory.filter((i) => i.category !== 'consumable')} />
+      <Group title={CATEGORY_LABELS.artifact} items={inventory.filter((i) => i.category === 'artifact' && i.effect !== 'technique')} />
+      <Group title="功法" items={inventory.filter((i) => i.effect === 'technique')} />
     </div>
   )
 }

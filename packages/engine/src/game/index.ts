@@ -5,11 +5,13 @@ import {
   ITEMS,
   consumableValue,
   countEffect,
-  rollArtifacts,
   type ArtifactEffect,
   type ItemCategory,
   type ItemEffect,
 } from './items'
+import { rollPassives, trainTechniques, type Technique, type Triggered } from './techniques'
+import { validMap } from '../modules/map'
+import type { MapState } from '../modules/map'
 import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
 import {
   REALM_NUMBERS,
@@ -30,6 +32,7 @@ export type { TimeState }
 export * from './item'
 export * from './items'
 export * from './attributes'
+export * from './techniques'
 
 export interface GameState {
   version: 1
@@ -44,6 +47,10 @@ export interface GameState {
   inventory: Item[]
   /** 消耗品留下的效果：下一次突破的成功率加成（突破后清零）、疗伤次数（下一次落败不必养伤） */
   buffs: Buffs
+  /** 已参悟的功法（最多挂载两部，在打坐和游历时修炼）；旧存档没有，迁移时补成空 */
+  techniques: Technique[]
+  /** 地图（可见的几级区域和当前位置）；旧存档没有，进入游戏时才建（createMapSkeleton） */
+  map?: MapState
   status: 'alive' | 'dead'
   deathReason?: string
 }
@@ -74,18 +81,30 @@ export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<P
  * - 版本 1 没有行囊，补成空的；
  * - 物品没有品级，补成炼体（lianti）；
  * - 物品没有类别和效果：种类是「丹药」的改成消耗品（加修为），其余改成实物、没有效果；
- * - 没有 buffs，补成 0。
+ * - 没有 buffs，补成 0；
+ * - 没有功法列表，补成空；
+ * - 没有地图（或地图结构不对），去掉 map，由前端进入游戏时重建。
  * 已是新结构的原样保留。
  */
 export function upgradeSavedGame(
-  game: Omit<GameState, 'inventory' | 'buffs'> & { inventory?: LegacyItem[]; buffs?: Buffs },
+  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques'> & { inventory?: LegacyItem[]; buffs?: Buffs; techniques?: Technique[] },
 ): GameState {
   const inventory = (Array.isArray(game.inventory) ? game.inventory : []).map((item): Item => {
     const category: ItemCategory = item.category ?? (item.kind === '丹药' ? 'consumable' : 'artifact')
     const effect: ItemEffect | null = item.effect !== undefined ? item.effect : item.kind === '丹药' ? 'exp' : null
     return { ...item, grade: item.grade ?? 'lianti', category, effect }
   })
-  return { ...game, inventory, buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 } }
+  const upgraded: GameState = {
+    ...game,
+    inventory,
+    buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 },
+    techniques: Array.isArray(game.techniques) ? game.techniques : [],
+  }
+  // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
+  const map = validMap(game.map)
+  if (map) upgraded.map = map
+  else delete upgraded.map
+  return upgraded
 }
 
 export function newGame(seed: string): GameState {
@@ -97,6 +116,7 @@ export function newGame(seed: string): GameState {
     realm: { realmId: 'lianti', stage: 0, cultivation: 0 },
     inventory: [],
     buffs: { breakthroughBonus: 0, healCharges: 0 },
+    techniques: [],
     status: 'alive',
   }
 }
@@ -172,11 +192,11 @@ export function meditateYears(game: GameState, years: number): ActionResult {
   // 先按 0 年结算一次，拿到已晋升过小境界的状态和当前修炼状态
   const settled = meditate(game.realm, 0)
 
-  // 打坐中触发的实物：只有这次打坐真的会涨修为时才掷骰
+  // 打坐中触发的实物和被动功法：只有这次打坐真的会涨修为时才掷骰
   let g0 = game
   let boost = 1
   if (speed > 0 && settled.phase === 'cultivating' && actual > 0) {
-    const rolled = rollArtifacts(game, 'meditation')
+    const rolled = rollPassives(game, 'meditation')
     g0 = rolled.game
     const n = countEffect(rolled.triggered, 'meditationExp')
     boost = 1 + ITEMS.meditationExpBonus * n
@@ -206,7 +226,10 @@ export function meditateYears(game: GameState, years: number): ActionResult {
     events.push({ kind: 'system', text: `闭关打坐 ${actual} 年，修为 +${fmt(m.gained)}${tail}` })
   }
 
-  const next = elapse({ ...g0, realm: m.state }, actual, events)
+  // 挂载的功法逐年修炼（包括打坐速度为 0、只过时间的境界）；不影响上面算出的修为
+  const trained = trainTechniques({ ...g0, realm: m.state }, actual)
+  events.push(...trained.events)
+  const next = elapse(trained.game, actual, events)
   return { game: next, events }
 }
 
@@ -254,10 +277,10 @@ export function gainExternalExperience(game: GameState, amount: number, source: 
   return { game: next, events }
 }
 
-/** 实物发动的事件文字，如「玄龟甲发动：护住修为」 */
-export function artifactEvent(item: Item): string {
+/** 实物发动的事件文字，如「玄龟甲发动：护住修为」；功法写成「《XX》运转：提高胜算」 */
+export function artifactEvent(item: Triggered): string {
   const note = item.effect && item.effect in ARTIFACT_NOTES ? ARTIFACT_NOTES[item.effect as ArtifactEffect].event : '生效'
-  return `${item.name}发动：${note}`
+  return item.source === 'technique' ? `《${item.name}》运转：${note}` : `${item.name}发动：${note}`
 }
 
 /**
@@ -271,6 +294,7 @@ export function useItem(game: GameState, itemId: string): ActionResult {
   assertAlive(game)
   const item = game.inventory.find((i) => i.id === itemId)
   if (!item) throw new Error('行囊里没有这件物品')
+  if (item.effect === 'technique') throw new Error(`${item.name}是功法，需要先参悟才能修炼`)
   if (item.category !== 'consumable') throw new Error(`${item.name}是实物，不能使用，它会在对应的场合自动生效`)
   const rest = game.inventory.filter((i) => i.id !== itemId)
   const base: GameState = { ...game, inventory: rest }

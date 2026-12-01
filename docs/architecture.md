@@ -129,3 +129,35 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
 - **提示词**：`modules/combat/prompts/` 下 `enemy.md`、`narrate-to-choice.md`、`choice.md`、`narrate-ending.md`，由作者编写。
 - **前端流程** `apps/web/src/combat/flow.ts` 的 `startBattle()`：开打前按各提示词档位 `checkReady`，不通过只加一条系统提示 → `planBattle`（随机数状态立即写回）→ `enemy.md` 生成敌人 → 每次抉择：`narrate-to-choice.md` 流式叙事（追加一条 `narration` 条目，边生成边更新）→ `choice.md` 生成抉择 → 等玩家选（限时的到点自动按超时处理）→ `resolveBattle` → `narrate-ending.md` 流式结局 → `applyBattleResult` 结算并追加事件。每次调用的 label 是 `combat:enemy` / `combat:narrate` / `combat:choice` / `combat:ending`。任何一步出错（含玩家点「放弃历练」）只追加「推演失败：…，本次历练作废」，不结算、不花时间。
 - **界面状态**在 `apps/web/src/game/store.ts` 的 `combat`（阶段、取消用的 `AbortController`、当前抉择及倒计时截止时间），不持久化；战斗期间打坐、突破、调试经验都不响应。`combat/CombatPanel.tsx` 在战斗期间替换行动区：推演中显示状态和「放弃历练」，抉择时显示局面、选项和倒计时条，选完不提示对错，对错由结局叙事交代。入口是境界面板的「外出历练」按钮和行动区的「外出历练」选项；手机上战斗开始会自动切回「推演」标签。
+
+## 12. 地图与游历
+作者定的规则：地图随境界由小向大扩展，一次显示三级，嵌套成一张图；主角在地图上走动，游历途中随机发生事件（目前只有战斗事件，交易、交友、奇遇等模块以后接入），大部分事件可以选择参不参加并显示风险与收益推测，少部分避无可避。
+
+- **层级**：区域分 0–16 级，级别和大境界序号对应；第 0 级是「地点」（最小单位，可前往），第 k 级区域由若干个第 k−1 级区域组成。主角大境界序号为 o 时，可见 R_o、R_o+1、R_o+2（不超过 16），三者都包含主角，主角站在 R_o 的某个格子里，游历就是在 R_o 的格子之间移动。突破后删掉最低一级（它整体变成上一级里的一个格子，主角站在这个格子上）并向外扩展出新的最大一级；道境身死回到神境初期则删掉多余的最大一级、把当前所在的格子重新细分。尺度表、地形灵感词、风貌灵感、格子数范围（6–8）和游历事件数值都在 `modules/map/data.ts`（草稿，作者可改）。
+- **引擎** `packages/engine/src/modules/map/`（`mapModule`，id `map`，依赖 `realm`）：
+  - 几何 `geometry.ts`：每个区域用局部坐标系 [0, 1000]²；格子种子点用最小间距的拒绝采样，Lloyd 松弛 2 次，`d3-delaunay` 生成 Voronoi（限定在边界内），保存每个格子的 `center`、`polygon` 和 Delaunay 邻接。几何的随机数全由「种子 + 级别 + 上级格子」派生（`hashSeed` + `nextRandom`），不动 `game.rng`，所以同一个种子总得到同样的地图，且生成地图不影响战斗等随机序列。
+  - 数据 `GameState.map?: MapState`（可序列化）：`regions`（只放可见的几级，从小到大）和 `locationCellId`；`MapRegion.parentCellId` 记它在上一级里对应的格子；`named: false` 表示还没拿到 AI 的名字，用占位名（「无名之地·一」）。下级区域的名字、地形、描述取自它在上级里对应的格子（`syncIdentities`）。
+  - `createMapSkeleton(game)` 建好可见几级的几何和占位名，随机选起点；`mapTasks(game)` 返回 `{ game, tasks }`：先同步删掉多余的区域（不需要 AI），再列出任务——命名（`name`，从大到小）、缺高一级（`parent`）、缺低一级（`children`）；任务之间有依赖，调用方做完一个重新调用。命名任务带 `mode`：`world`（最大一级，world.md）、`children`（region-children.md）、`parent`（最大一级下面已有有真名的原区域，region-parent.md，原区域所在的格子保持不变）。`planMapTask(game, task)` 给出提示词文件、变量和输出形状，`mapSchemaFor(shape)` 按实际个数校验数组长度；`applyParent` / `applyChildren` / `applyNames` 把几何和 AI 结果写进状态，不给结果（AI 失败）时用占位名并保持 `named: false`，以后可重试。向外扩展时新区域里正好有一个格子代表原区域，其余格子是 siblings。
+  - `currentLocation`、`locationChain`、`locationLabel`（「青石乡 · 落霞镇」）、`travelTo(game, cellId)`（只能去 R_o 里的其他格子）。**移动要花时间**：路程年数 = 按 Delaunay 邻接 BFS 的跳数 × 每格年数（`TRAVEL_EVENTS.yearsPerHop` 按大境界序号查表：1–5 序号每格 1 年，6–11 每格 2 年，12–16 每格 3 年），走公共时间推进（路上照样检查寿元耗尽坐化、道境步时超限回档）；同时按打坐 `meditationRatio`（0.5）的效率给保底经验，最多涨到临破线，不触发打坐实物，轮回境及以上打坐速度为 0 就没有保底；`travelEstimate(game, cellId)` 给出预计跳数、年数和保底经验（信息卡「前往」旁显示）。先结算路程再掷途中事件，坐化后不再掷事件。
+  - 游历事件 `events.ts`：`rollTravelEvent(game)` 先按 `eventChance`（0.6）判断有没有事件，再按 `typeWeights` 抽类型（目前只有战斗，其余权重 0、代码留 TODO），再按 `unavoidableChance`（0.2）定能否避开；战斗事件用 `planBattle(game, { terrain })` 定好安排，地形取刚到的格子（地名加地形）。风险按双方战力比分档（低 / 中 / 高 / 极高，偏移再定下限），收益按偏移和有无战利品分档（寻常 / 可观 / 丰厚，有战利品加「隐有宝光」），各自有 `estimateErrorChance`（25%）的概率偏一档，所以只是推测。
+  - `planBattle` 新增可选参数 `{ terrain }`；不传时照旧随机，两种情况消耗的随机数一样多。
+- **前端**：
+  - `apps/web/src/map/flow.ts`：`runMapTasks()` 依次调 AI（label `map:name` / `map:parent` / `map:children`），显示进度遮罩「天地初开……（1/3）」；LLM 没配置或调用失败时缺的区域用占位名建好并停下，地图面板显示「地名未生成，点此重试」。`useMapSync()` 挂在 `GameShell`，没有地图（新游戏、旧存档）或大境界变了（突破、道境身死回档）就触发；向外扩展时叙事里加一条「眼界大开，看到了更广阔的{尺度名}」。`travel(cellId)`：`travelTo` → 叙事「你动身前往 XX」→ `rollTravelEvent`：无事「一路平安，抵达 XX」；可避免事件存进 `pendingEvent`，行动区换成 `TravelEventCard`（风险与收益推测，「前去一探」「绕道而行」）；不可避免事件叙事「途中遭遇伏击，避无可避」直接开战。`startBattle({ plan })` 接受预先定好的安排；不传时（外出历练）在当前所在地现掷，地形取当前格子。战斗中、事件待选、生成地图中都不能前往。
+  - `panels/MapPanel.tsx`（右侧面板，行囊之前）：一张 SVG 嵌套画出可见三级——`map/layout.ts` 的 `placeRegions` 把下一级的 [0, 1000]² 等比缩放（取外接矩形短边、居中）进上一级对应格子的外接矩形，再用 `clipPath` 裁成格子形状；描边逐级加粗并换色，地形按地形词里的字映射成低饱和的水墨色块；主角位置是朱砂点。顶部三个按钮（本地·乡野 / 郡县 / 州府……）用 `viewBox` 补间切换，也支持滚轮缩放、拖拽平移和手机双指缩放；点格子弹出信息卡（名字、地形、描述、所属区域，R_o 里的格子有「前往」按钮，当前所在格标「你在这里」）。面板下方另有本地地点的按钮列表，方便键盘与手机操作。顶栏状态栏显示当前位置（手机省略）。
+  - 存档版本升到 5：地图跟着存档；`upgradeSavedGame` 校验 `map`，没有或结构不对就去掉，进入游戏后触发「天地初开」。待选的游历事件和地图生成进度不存档。
+
+## 13. 功法
+作者定的规则：功法是实物里掉率较低的一种，品级就是境界；拿到后要「参悟」，收进功法列表才能修炼。数值全在 `packages/engine/src/game/techniques.ts` 的 `TECHNIQUES`（草稿，作者可改）。
+
+- **适合度**：每部功法拿到时用种子随机数在 [0.2, 0.9] 里均匀掷定，之后不变，就是同品级时每年修炼的成功率；品级每比主角大境界高一个，成功率 × 0.5。
+- **挂载修炼**：打坐和游历时最多挂载 2 部；每过一年，每部挂载的功法按成功率掷骰，成功经验 +1，挂载不影响修为增长。战斗、养伤、突破的时间不修炼。
+- **四层**：入门 → 小成 → 大成 → 圆满（`level` 1–4，0 是未入门）。同品级时升层需 10 / 20 / 40 / 80 点经验，品级每高一个大境界 × 2，低于主角每低一个 × 0.5（至少 1）；升层后剩余经验带入下一层，圆满后停止并自动卸下，圆满的不能再挂载。层数越高效果系数越大（0 / 0.5 / 0.7 / 0.85 / 1），入门就开始生效，生效不需要挂载。
+- **两种类型**（掉落时各 50%，效果按权重再掷）：
+  - 被动型：和实物一样挂在模块上（`combatWin` / `combatExp` / `combatGuard` 在战斗里，`meditationExp` 在打坐里），触发概率 = 实物的触发概率（`artifactTriggerChance` 的算法：同品级 0.2，每高一个大境界 +0.1，上限 0.8）× 层系数；主角大境界序号 − 品级序号 ≥ 2 就失效（差 1 个还有效，按同品级算）。
+  - 属性型：常驻加属性（`attrAtk` 等），加成 = 品级大境界第一个小境界的基础值 × 0.3 × 层系数，永不失效，并进 `playerAttributes` 的 `bonus`。
+- **掉落与数据结构**：消耗品权重不变；`ITEMS.artifactEffectWeights` 里加了一项 `technique`（0.15，其余按比例缩小，合计 1），大类权重（消耗品 0.6 / 实物 0.4）不变，所以功法约占战利品的 6%。功法物品的 `category` 是 `'artifact'`、`effect` 是 `'technique'`，具体效果存在 `techniqueEffect`（`combatWin` / `attrAtk` 等）、适合度存在 `compatibility`；`planBattle` 掉出功法后用 `rollTechniqueTraits` 掷类型、具体效果和适合度（`lootTechniqueEffect`、`lootCompatibility`）。`lootPromptText` 写成「有，品级：星辰境，类别：实物·功法（被动型），效果：战斗中有几率提高胜率」。功法没参悟时留在行囊里，不触发、不加属性、不算失效（`rollArtifacts`、`attributeBonusOf`、`artifactTriggerChance`、`isArtifactExpired` 都跳过 `effect === 'technique'`）。
+- **引擎函数**（`game/techniques.ts`）：`learnTechnique(game, itemId)`、`setTechniqueMounted(game, techId, mounted)`（挂满或圆满时抛错，两者都返回 `ActionResult`）、`techniqueSuccessRate`、`expToNextLevel`、`trainTechniques(game, years)`、`rollPassives(game, module)`（统一掷实物和功法，返回的触发列表用 `source: 'artifact' | 'technique'` 区分；`rollArtifacts` 仍然只掷实物）。事件文字：「《XX》参悟有得，经验 +N」「《XX》修炼至小成」「《XX》运转：提高胜算」；结局叙事的 `artifacts` 变量里功法写成「《XX》：效果说明」。
+- **逐年掷骰的做法**：`trainTechniques` 对每部挂载的功法先掷出这段时间的成功次数，再依次灌进各层。年数不超过 `exactYearsCap`（200）时逐年各掷一次骰（精确）；超过时用二项分布 Binomial(年数, 成功率) 的正态近似一次掷出（期望值加随机），避免游历上千年时循环过多。成功率按调用时主角的境界算。
+- **接入**：`meditateYears` 按实际打坐的年数训练（包括打坐速度为 0、只过时间的境界；临破线已到不花时间则不训练），打坐时的 `meditationExp` 改用 `rollPassives`；`travelTo` 按路程年数训练；战斗用 `rollPassives(game, 'combat')`。
+- **存档**：`GameState.techniques: Technique[]`（新游戏为空，`upgradeSavedGame` 给旧存档补空数组）；persist 版本升到 6。
+- **前端**：行囊里功法单独分一组「功法」，显示「功法 · 被动型 / 属性型 · 适合度 65%」和效果说明，按钮「参悟」；新面板「功法」（`panels/TechniquePanel.tsx`，左侧，境界之后）显示每部功法的层、修炼进度条、本次成功率（品级高时写「适合度 65% · 品级压制后 33%」）、当前效果数值、挂载 / 卸下按钮和「已挂载 n/2」，失效的被动功法灰显；境界面板打坐按钮下方显示「修炼中：《XX》《YY》」。

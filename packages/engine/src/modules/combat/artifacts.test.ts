@@ -45,6 +45,7 @@ describe('战利品的类别与效果', () => {
   it('planBattle 有战利品时掷出类别和效果，二者匹配；没有则都不存在', () => {
     let g = newGame('cat')
     let consumable = 0
+    let technique = 0
     let withLoot = 0
     const effects = new Set<string>()
     for (let i = 0; i < 6000; i++) {
@@ -61,14 +62,26 @@ describe('战利品的类别与效果', () => {
       if (p.lootCategory === 'consumable') {
         consumable++
         expect(['exp', 'breakthrough', 'heal']).toContain(p.lootEffect)
+      } else if (p.lootEffect === 'technique') {
+        // 功法是实物里的一种：category 仍是 artifact，具体效果和适合度另外存
+        technique++
+        expect(p.lootCategory).toBe('artifact')
+        expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrAtk', 'attrDef', 'attrAgi', 'attrSpi']).toContain(p.lootTechniqueEffect)
+        expect(p.lootCompatibility).toBeGreaterThanOrEqual(0.2)
+        expect(p.lootCompatibility).toBeLessThanOrEqual(0.9)
       } else {
+        expect(p.lootTechniqueEffect).toBeUndefined()
+        expect(p.lootCompatibility).toBeUndefined()
         expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrAtk', 'attrDef', 'attrAgi', 'attrSpi']).toContain(p.lootEffect)
       }
     }
     expect(effects.has('socialFavor')).toBe(false) // 交友模块接入前不掉
-    expect(effects.size).toBe(11) // 3 种消耗品效果 + 4 种触发实物 + 4 种属性实物
+    expect(effects.size).toBe(12) // 3 种消耗品效果 + 4 种触发实物 + 4 种属性实物 + 功法
+    // 消耗品 0.6；功法 0.4 × 0.15 = 0.06
     expect(consumable / withLoot).toBeGreaterThan(0.55)
     expect(consumable / withLoot).toBeLessThan(0.65)
+    expect(technique / withLoot).toBeGreaterThan(0.04)
+    expect(technique / withLoot).toBeLessThan(0.08)
   })
 
   it('lootPromptText：没有战利品是「无」，有则写明品级、类别、效果', () => {
@@ -76,6 +89,12 @@ describe('战利品的类别与效果', () => {
     expect(lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'combatWin' }))).toBe(
       '有，品级：星辰境，类别：实物，效果：战斗中有几率提高胜率',
     )
+    expect(
+      lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'combatWin', lootCompatibility: 0.6 })),
+    ).toBe('有，品级：星辰境，类别：实物·功法（被动型），效果：战斗中有几率提高胜率')
+    expect(
+      lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrAtk', lootCompatibility: 0.6 })),
+    ).toBe('有，品级：星辰境，类别：实物·功法（属性型），效果：常驻提升攻击')
     expect(lootPromptText(plan({ hasLoot: true, lootGrade: 'lianti', lootCategory: 'consumable', lootEffect: 'heal' }))).toBe(
       '有，品级：炼体境，类别：消耗品，效果：服用后下一次落败不必养伤',
     )
@@ -86,6 +105,14 @@ describe('战利品的类别与效果', () => {
     const p = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'consumable', lootEffect: 'breakthrough' })
     const won = applyBattleResult(mid(), p, 'win', loot)
     expect(won.game.inventory[0]).toMatchObject({ ...loot, grade: 'xingchen', category: 'consumable', effect: 'breakthrough' })
+    // 掉出功法：带上具体效果和适合度
+    const tp = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrDef', lootCompatibility: 0.7 })
+    expect(applyBattleResult(mid(), tp, 'win', loot).game.inventory[0]).toMatchObject({
+      category: 'artifact',
+      effect: 'technique',
+      techniqueEffect: 'attrDef',
+      compatibility: 0.7,
+    })
     expect(applyBattleResult(mid(), p, 'defeat', loot).game.inventory).toEqual([])
     expect(applyBattleResult(mid(), p, 'escape', loot).game.inventory).toEqual([])
   })

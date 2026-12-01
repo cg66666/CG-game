@@ -43,6 +43,7 @@ export function RealmPanel() {
   const verge = vergeLine(realm)
   const speed = REALM_NUMBERS[realm.realmId]?.meditationPerYear ?? 0
   const attrs = playerAttributes(game)
+  const mountedTechniques = game.techniques.filter((t) => t.mounted)
   const pillBonus = game.buffs.breakthroughBonus
   const chance = breakthroughChance(realm.realmId, pillBonus)
 
@@ -128,6 +129,11 @@ export function RealmPanel() {
           ))}
         </div>
         {meditateBlock && !dead && <p className="m-0 text-xs leading-relaxed text-ink-soft">{meditateBlock}</p>}
+        {mountedTechniques.length > 0 && (
+          <p className="m-0 text-xs leading-relaxed text-ink-soft" data-testid="mounted-techniques">
+            修炼中：{mountedTechniques.map((t) => `《${t.name}》`).join('')}
+          </p>
+        )}
       </section>
 
       <section aria-label="历练" className="flex flex-col gap-2">
