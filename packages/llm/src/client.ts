@@ -43,6 +43,7 @@ export function createLlmClientWithFetch(
     apiKey: config.apiKey ? config.apiKey : undefined,
     includeUsage: true,
     supportsStructuredOutputs: supportsJsonSchema,
+    ...(config.extraBody ? { transformRequestBody: (args: Record<string, unknown>) => ({ ...args, ...config.extraBody }) } : {}),
     ...(fetchImpl ? { fetch: fetchImpl } : {}),
   })
 

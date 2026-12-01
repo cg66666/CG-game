@@ -1,0 +1,561 @@
+import { describe, expect, it } from 'vitest'
+import { basePower, newGame, winChanceByPower, type GameState } from '../../game'
+import { ageOf } from '../time'
+import { REALMS, getRealm, stageCount, type RealmState } from '../realm'
+import { modules } from '..'
+import { ModuleRegistry } from '../../registry'
+import {
+  COMBAT,
+  ELEMENTS,
+  ENEMY_KINDS,
+  TERRAINS,
+  applyBattleResult,
+  choiceSchema,
+  choiceSchemaFor,
+  combatModule,
+  enemyRealmFor,
+  enemySchema,
+  enemySchemaFor,
+  injuryYears,
+  planBattle,
+  resolveBattle,
+  rewardRatioFor,
+  rollLootGrade,
+  tierOfOffset,
+  winChanceWithAnswers,
+  timeoutAnswer,
+  type BattlePlan,
+} from '.'
+
+const realmAt = (realmId: string, stage: number, cultivation = 0): RealmState => ({ realmId, stage, cultivation })
+
+const withRealm = (g: GameState, realm: RealmState): GameState => ({ ...g, realm })
+
+/** 默认：敌人和主角同在炼体一境，战力恰好等于主角的基础战力 100 */
+const plan = (over: Partial<BattlePlan> = {}): BattlePlan => ({
+  offset: 0,
+  tier: 'equal',
+  enemyRealm: realmAt('lianti', 0),
+  enemyPower: 100,
+  kind: '妖兽',
+  terrain: '山林',
+  element: '火',
+  choices: [],
+  hasLoot: false,
+  ...over,
+})
+
+const timedChoice = { timed: true, timeLimitSeconds: 30 }
+const freeChoice = { timed: false, timeLimitSeconds: null }
+
+describe('词库与配置', () => {
+  it('词库数量够用', () => {
+    expect(ENEMY_KINDS.length).toBeGreaterThanOrEqual(10)
+    expect(TERRAINS.length).toBeGreaterThanOrEqual(10)
+    expect(ELEMENTS).toHaveLength(10)
+  })
+
+  it('概率配置合法', () => {
+    expect(COMBAT.choiceCountWeights).toHaveLength(3)
+    expect(COMBAT.choiceCountWeights.reduce((a, b) => a + b, 0)).toBeCloseTo(1)
+    expect(COMBAT.offsetWeights.reduce((a, w) => a + w.weight, 0)).toBeCloseTo(1)
+    expect(COMBAT.offsetWeights.map((w) => w.offset)).toEqual([-1, 0, 1, 2, 3])
+  })
+
+  it('偏移分档：小于 0 弱于，0 相当于，1 强于，2 及以上远强于', () => {
+    expect(tierOfOffset(-1)).toBe('weaker')
+    expect(tierOfOffset(0)).toBe('equal')
+    expect(tierOfOffset(1)).toBe('stronger')
+    expect(tierOfOffset(2)).toBe('muchStronger')
+    expect(tierOfOffset(3)).toBe('muchStronger')
+  })
+
+  it('胜利经验比例按偏移：0.1 / 0.2 / 0.35 / 0.5 / 0.7，超出取最近一档', () => {
+    expect([-1, 0, 1, 2, 3].map(rewardRatioFor)).toEqual([0.1, 0.2, 0.35, 0.5, 0.7])
+    expect(rewardRatioFor(-5)).toBe(0.1)
+    expect(rewardRatioFor(9)).toBe(0.7)
+  })
+})
+
+describe('enemyRealmFor 敌人境界（按小境界偏移）', () => {
+  it('偏移 0 = 同一位置，修为记 0', () => {
+    expect(enemyRealmFor(realmAt('lianti', 3, 50), 0)).toEqual(realmAt('lianti', 3, 0))
+  })
+
+  it('负偏移：低一个小境界；第一个小境界落到上一大境界的最后一个；炼体一境不变', () => {
+    expect(enemyRealmFor(realmAt('xingchen', 2), -1)).toEqual(realmAt('xingchen', 1))
+    expect(enemyRealmFor(realmAt('xingchen', 0), -1)).toEqual(realmAt('lianti', 8))
+    expect(enemyRealmFor(realmAt('riyue', 0), -1)).toEqual(realmAt('xingchen', 4))
+    expect(enemyRealmFor(realmAt('lianti', 0), -1)).toEqual(realmAt('lianti', 0))
+    expect(enemyRealmFor(realmAt('xingchen', 1), -3)).toEqual(realmAt('lianti', 7))
+  })
+
+  it('正偏移：高 1–3 个小境界；最后一个小境界进入下一大境界的第一个', () => {
+    expect(enemyRealmFor(realmAt('lianti', 3), 1)).toEqual(realmAt('lianti', 4))
+    expect(enemyRealmFor(realmAt('lianti', 3), 3)).toEqual(realmAt('lianti', 6))
+    expect(enemyRealmFor(realmAt('lianti', 8), 1)).toEqual(realmAt('xingchen', 0))
+    expect(enemyRealmFor(realmAt('lianti', 8), 2)).toEqual(realmAt('xingchen', 1))
+    expect(enemyRealmFor(realmAt('lianti', 7), 3)).toEqual(realmAt('xingchen', 1))
+    expect(enemyRealmFor(realmAt('xingchen', 4), 2)).toEqual(realmAt('riyue', 1))
+    expect(enemyRealmFor(realmAt('riyue', 1), 1)).toEqual(realmAt('tianren', 0))
+  })
+
+  it('到顶就停住：创世圆满不变，接近顶端只走到顶', () => {
+    expect(enemyRealmFor(realmAt('chuangshi', 4), 1)).toEqual(realmAt('chuangshi', 4))
+    expect(enemyRealmFor(realmAt('chuangshi', 3), 3)).toEqual(realmAt('chuangshi', 4))
+  })
+
+  it('道境沿用主角的步数；越过道境边界时补步数', () => {
+    const dao: RealmState = { realmId: 'dao', stage: 3, cultivation: 10, daoSteps: 7 }
+    expect(enemyRealmFor(dao, 0)).toEqual({ realmId: 'dao', stage: 3, cultivation: 0, daoSteps: 7 })
+    expect(enemyRealmFor(dao, 1)).toEqual({ realmId: 'dao', stage: 4, cultivation: 0, daoSteps: 7 })
+    expect(enemyRealmFor(dao, 3)).toEqual({ realmId: 'dao', stage: 6, cultivation: 0, daoSteps: 7 })
+    expect(enemyRealmFor({ ...dao, stage: 0 }, -1)).toEqual(realmAt('shen', 4))
+    expect(enemyRealmFor({ ...dao, stage: 6 }, 1).realmId).toBe('daowuya')
+    const intoDao = enemyRealmFor(realmAt('shen', 4), 1)
+    expect(intoDao.realmId).toBe('dao')
+    expect(() => stageCount(intoDao)).not.toThrow()
+    const fromDao = enemyRealmFor(realmAt('daowuya', 0), -1)
+    expect(fromDao.realmId).toBe('dao')
+    expect(fromDao.stage).toBe(stageCount(fromDao) - 1)
+  })
+
+  it('所有境界所有位置、所有偏移都能算出有效的敌人境界', () => {
+    for (const r of REALMS) {
+      const n = r.flags.dynamicSteps ? 9 : Math.max(1, r.stages.length)
+      for (let s = 0; s < n; s++) {
+        const p: RealmState = { realmId: r.id, stage: s, cultivation: 0 }
+        if (r.flags.dynamicSteps) p.daoSteps = 9
+        for (const offset of [-1, 0, 1, 2, 3]) {
+          const e = enemyRealmFor(p, offset)
+          expect(getRealm(e.realmId)).toBeDefined()
+          expect(e.stage).toBeLessThan(stageCount(e))
+          expect(() => basePower(e)).not.toThrow()
+        }
+      }
+    }
+  })
+})
+
+describe('planBattle', () => {
+  it('同一个种子结果相同，且更新 rng', () => {
+    const a = planBattle(newGame('seed-x'))
+    const b = planBattle(newGame('seed-x'))
+    expect(a.plan).toEqual(b.plan)
+    expect(a.game.rng).toBe(b.game.rng)
+    expect(a.game.rng).not.toBe(newGame('seed-x').rng)
+  })
+
+  it('不修改传入状态，灵感词都来自词库，敌人境界和战力与偏移一致', () => {
+    const g = newGame('seed-y')
+    const snap = JSON.stringify(g)
+    for (let i = 0; i < 200; i++) {
+      const { plan: p } = planBattle({ ...g, rng: i * 7919 + 1 })
+      expect(ENEMY_KINDS).toContain(p.kind)
+      expect(TERRAINS).toContain(p.terrain)
+      expect(ELEMENTS).toContain(p.element)
+      expect(p.choices.length).toBeLessThanOrEqual(2)
+      for (const c of p.choices) {
+        expect(c.timeLimitSeconds).toBe(c.timed ? COMBAT.timeLimitSeconds : null)
+      }
+      expect([-1, 0, 1, 2, 3]).toContain(p.offset)
+      expect(p.tier).toBe(tierOfOffset(p.offset))
+      expect(p.enemyRealm).toEqual(enemyRealmFor(g.realm, p.offset))
+      const base = basePower(p.enemyRealm)
+      expect(p.enemyPower).toBeGreaterThanOrEqual(base * 0.9)
+      expect(p.enemyPower).toBeLessThanOrEqual(base * 1.1)
+    }
+    expect(JSON.stringify(g)).toBe(snap)
+  })
+
+  it('偏移的分布大致符合权重：-1 约 25%，0 约 40%，1 约 20%，2 约 10%，3 约 5%', () => {
+    // 用星辰境初期的主角：前后都有空间，-1 和 +3 不会被截断
+    let g = withRealm(newGame('dist'), realmAt('xingchen', 1))
+    const n = 8000
+    const counts: Record<number, number> = { [-1]: 0, 0: 0, 1: 0, 2: 0, 3: 0 }
+    for (let i = 0; i < n; i++) {
+      const r = planBattle(g)
+      g = r.game
+      counts[r.plan.offset]!++
+    }
+    for (const { offset, weight } of COMBAT.offsetWeights) {
+      expect(Math.abs(counts[offset]! / n - weight)).toBeLessThan(0.025)
+    }
+    expect(counts[3]!).toBeLessThan(counts[2]!)
+    expect(counts[2]!).toBeLessThan(counts[1]!)
+  })
+
+  it('死亡后不能再出战', () => {
+    expect(() => planBattle({ ...newGame('a'), status: 'dead' })).toThrow()
+  })
+})
+
+describe('resolveBattle（按战力）', () => {
+  // 主角：炼体一境，基础属性四项都是 100，战力 100
+  const g = newGame('resolve')
+  const base = winChanceByPower(1) // 战力相当时约 0.636
+
+  const winRate = (p: BattlePlan, answers: boolean[], state: GameState = g) => {
+    let s = state
+    let wins = 0
+    const n = 6000
+    for (let i = 0; i < n; i++) {
+      const r = resolveBattle(p, answers, s)
+      s = r.game
+      if (r.outcome === 'win') wins++
+      else expect(r.outcome).toBe('defeat') // 没有「更强且全对」时不会逃遁
+    }
+    return wins / n
+  }
+
+  it('没有抉择：按战力胜率掷骰，输了落败；同一随机数状态结果相同', () => {
+    expect(base).toBeCloseTo(0.636, 2)
+    expect(winRate(plan({ enemyPower: 100 }), [])).toBeCloseTo(base, 1)
+    expect(winRate(plan({ enemyPower: 50 }), [])).toBeGreaterThan(0.85) // 对方战力一半
+    expect(winRate(plan({ enemyPower: 400 }), [])).toBeLessThan(0.08) // 对方战力 4 倍，触底
+    const p = plan()
+    expect(resolveBattle(p, [], g)).toEqual(resolveBattle(p, [], g))
+    expect(resolveBattle(p, [], g).game.rng).not.toBe(g.rng)
+  })
+
+  it('一对一错：战力胜率 + 0.15 − 0.25，可能胜利也可能落败', () => {
+    const p = plan({ choices: [freeChoice, freeChoice] })
+    const expected = base + COMBAT.correctBonus - COMBAT.wrongPenalty
+    expect(winRate(p, [true, false])).toBeCloseTo(expected, 1)
+    expect(winRate(p, [false, true])).toBeCloseTo(expected, 1)
+    const r = resolveBattle(p, [true, false], g)
+    expect(r.game.rng).not.toBe(g.rng)
+    expect(resolveBattle(p, [true, false], g)).toEqual(r)
+  })
+
+  it('全错：胜率按公式大幅降低，触底 0.05', () => {
+    const p = plan({ choices: [freeChoice, freeChoice] })
+    expect(winRate(p, [false, false])).toBeCloseTo(base - 2 * COMBAT.wrongPenalty, 1)
+    expect(winRate(plan({ enemyPower: 400, choices: [timedChoice] }), [false])).toBeLessThan(0.1)
+  })
+
+  it('winChanceWithAnswers：叠加与上下限 [0.05, 0.95]', () => {
+    expect(winChanceWithAnswers(0.6, [true, false])).toBeCloseTo(0.5)
+    expect(winChanceWithAnswers(0.6, [true, true, true, true], 0)).toBe(0.95)
+    expect(winChanceWithAnswers(0.1, [false, false])).toBe(COMBAT.minWinChance)
+    expect(winChanceWithAnswers(0.6, [], 0.15)).toBeCloseTo(0.75)
+  })
+
+  it('抉择全对：敌人战力不高于主角，一定胜利，不消耗随机数', () => {
+    for (const enemyPower of [50, 100]) {
+      const p = plan({ enemyPower, choices: [freeChoice, timedChoice] })
+      const r = resolveBattle(p, [true, true], g)
+      expect(r.outcome).toBe('win')
+      expect(r.game.rng).toBe(g.rng)
+    }
+  })
+
+  it('抉择全对：敌人战力高于主角，胜利或成功逃遁各约一半，两种都会出现，不会落败', () => {
+    const p = plan({ enemyPower: 101, offset: 1, tier: 'stronger', choices: [timedChoice] })
+    const seen = new Set<string>()
+    let state = g
+    let wins = 0
+    const n = 4000
+    for (let i = 0; i < n; i++) {
+      const r = resolveBattle(p, [true], state)
+      state = r.game
+      seen.add(r.outcome)
+      if (r.outcome === 'win') wins++
+    }
+    expect(seen).toEqual(new Set(['win', 'escape']))
+    expect(wins / n).toBeCloseTo(COMBAT.strongerAllCorrectWinChance, 1)
+  })
+
+  it('「更强」按战力判定：属性高到压过敌人，高一两个小境界的敌人全对也必胜', () => {
+    // 星辰境初期主角（基础战力 ≈ 476）对高 2 个小境界的敌人（星辰境后期，战力 ≈ 673）：基础战力不够
+    const player = withRealm(newGame('p'), realmAt('xingchen', 1))
+    const enemyRealm = enemyRealmFor(player.realm, 2)
+    const enemy = plan({ offset: 2, tier: 'muchStronger', enemyRealm, enemyPower: basePower(enemyRealm), choices: [freeChoice] })
+    let sawEscape = false
+    let s = player
+    for (let i = 0; i < 100; i++) {
+      const r = resolveBattle(enemy, [true], s)
+      s = r.game
+      if (r.outcome === 'escape') sawEscape = true
+    }
+    expect(sawEscape).toBe(true)
+    // 同品级的攻击实物只加 60 点攻击（战力 +21），仍不够；高 2 个大境界（天人境）的加 960 点攻击（战力 +336 → 812 > 673）才压过敌人
+    const boosted: GameState = {
+      ...player,
+      inventory: [
+        {
+          id: 'x',
+          name: '重剑',
+          kind: '法宝',
+          description: '重剑',
+          category: 'artifact',
+          effect: 'attrAtk',
+          grade: 'tianren',
+          obtainedYear: 0,
+        },
+      ],
+    }
+    for (let i = 0; i < 50; i++) expect(resolveBattle(enemy, [true], boosted).outcome).toBe('win')
+  })
+
+  it('答案数量与抉择数不一致时抛错（包括选错后提前结束）', () => {
+    const p = plan({ choices: [freeChoice, freeChoice] })
+    expect(() => resolveBattle(p, [true], g)).toThrow()
+    expect(() => resolveBattle(p, [false], g)).toThrow()
+    expect(() => resolveBattle(p, [true, true, true], g)).toThrow()
+  })
+})
+
+describe('schema 与 timeoutAnswer', () => {
+  const ok = { prompt: '眼下该怎么办', options: [{ text: '退', correct: true }, { text: '进', correct: false }] }
+
+  it('enemySchema：能力 1–3 项、字段非空', () => {
+    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'] }
+    expect(enemySchema.safeParse(e).success).toBe(true)
+    expect(enemySchema.safeParse({ ...e, abilities: [] }).success).toBe(false)
+    expect(enemySchema.safeParse({ ...e, abilities: ['a', 'b', 'c', 'd'] }).success).toBe(false)
+    expect(enemySchema.safeParse({ ...e, name: ' ' }).success).toBe(false)
+  })
+
+  it('choiceSchema：2–4 个选项，至少一个错误选项', () => {
+    expect(choiceSchema.safeParse(ok).success).toBe(true)
+    expect(choiceSchema.safeParse({ ...ok, options: [ok.options[0]] }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: Array(5).fill(ok.options[1]) }).success).toBe(false)
+    const allRight = { ...ok, options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] }
+    expect(choiceSchema.safeParse(allRight).success).toBe(false)
+  })
+
+  it('choiceSchemaFor：限时要求有正确选项，不限时可以全错', () => {
+    const allWrong = { ...ok, options: [{ text: 'a', correct: false }, { text: 'b', correct: false }] }
+    expect(choiceSchemaFor(true).safeParse(ok).success).toBe(true)
+    expect(choiceSchemaFor(true).safeParse(allWrong).success).toBe(false)
+    expect(choiceSchemaFor(false).safeParse(allWrong).success).toBe(true)
+    expect(choiceSchemaFor(false).safeParse({ ...ok, options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] }).success).toBe(false)
+  })
+
+  it('timeoutAnswer 返回第一个错误选项的下标', () => {
+    expect(timeoutAnswer(ok)).toBe(1)
+    const c = { prompt: 'p', options: [{ text: 'a', correct: true }, { text: 'b', correct: true }, { text: 'c', correct: false }, { text: 'd', correct: false }] }
+    expect(timeoutAnswer(c)).toBe(2)
+    expect(() => timeoutAnswer({ prompt: 'p', options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] })).toThrow()
+  })
+})
+
+describe('applyBattleResult', () => {
+  // 炼体三境（需 260）：修为 200
+  const mid = (): GameState => withRealm(newGame('apply'), realmAt('lianti', 2, 200))
+
+  it('胜利：时间前进 1 年，按比例给经验（0.8–1.2 倍浮动）', () => {
+    const { game, events } = applyBattleResult(mid(), plan(), 'win')
+    // 经验 = 260 × 0.2 × (0.8–1.2) = 41.6–62.4；200 + 经验可能晋升到下一小境界
+    expect(game.time.year).toBe(1)
+    expect(game.rng).not.toBe(mid().rng)
+    expect(events[0]!.text).toMatch(/^战斗胜利，修为 \+\d+$/)
+    const gained = Number(/\+(\d+)/.exec(events[0]!.text)![1])
+    expect(gained).toBeGreaterThanOrEqual(42)
+    expect(gained).toBeLessThanOrEqual(63)
+    const total = game.realm.stage === 2 ? game.realm.cultivation : game.realm.cultivation + 260
+    expect(total).toBe(200 + gained)
+  })
+
+  it('胜利经验随强弱变化，晋升小境界时追加事件', () => {
+    const g = withRealm(newGame('apply'), realmAt('lianti', 2, 250))
+    const { game, events } = applyBattleResult(g, plan({ offset: 1, tier: 'stronger' }), 'win')
+    expect(game.realm.stage).toBe(3)
+    expect(events.map((e) => e.text)).toContain('晋升 炼体四境')
+  })
+
+  it('落败：扣当前小境界 20% 的修为、不掉小境界，并养伤', () => {
+    const { game, events } = applyBattleResult(mid(), plan(), 'defeat')
+    // 260 × 0.2 = 52；寿元 100 × 0.02 = 2 年养伤；加上历练 1 年
+    expect(game.realm).toEqual(realmAt('lianti', 2, 148))
+    expect(game.time.year).toBe(1 + 2)
+    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 2 年')
+    expect(game.status).toBe('alive')
+  })
+
+  it('落败：修为不够扣时最低到 0，仍在原小境界', () => {
+    const g = withRealm(newGame('apply'), realmAt('lianti', 2, 10))
+    const { game, events } = applyBattleResult(g, plan(), 'defeat')
+    expect(game.realm).toEqual(realmAt('lianti', 2, 0))
+    expect(events[0]!.text).toBe('落败负伤，修为 -10，养伤 2 年')
+  })
+
+  it('逃遁：只花历练的 1 年，无奖惩', () => {
+    const { game, events } = applyBattleResult(mid(), plan({ tier: 'stronger' }), 'escape')
+    expect(game.realm).toEqual(mid().realm)
+    expect(game.time.year).toBe(1)
+    expect(events.map((e) => e.text)).toEqual(['成功逃遁'])
+  })
+
+  it('养伤把寿元耗尽：坐化，年龄停在寿元', () => {
+    // 98 岁：历练 1 年到 99 岁，养伤 2 年只能走到 100 岁
+    const g: GameState = { ...mid(), time: { year: 82, birthYear: -16 } }
+    const { game, events } = applyBattleResult(g, plan(), 'defeat')
+    expect(game.status).toBe('dead')
+    expect(game.deathReason).toBe('寿元耗尽，坐化')
+    expect(ageOf(game.time)).toBe(100)
+    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 1 年')
+    expect(events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
+  })
+
+  it('历练那一年就耗尽寿元：直接坐化，不再结算奖惩', () => {
+    const g: GameState = { ...mid(), time: { year: 83, birthYear: -16 } }
+    const { game, events } = applyBattleResult(g, plan(), 'win')
+    expect(game.status).toBe('dead')
+    expect(game.realm).toEqual(mid().realm)
+    expect(events.every((e) => !e.text.startsWith('战斗胜利'))).toBe(true)
+  })
+
+  it('养伤年数：寿元 2%，至少 1 年；寿命无限的境界 1000 年', () => {
+    expect(injuryYears(newGame('a'))).toBe(2)
+    expect(injuryYears(withRealm(newGame('a'), realmAt('xingchen', 0)))).toBe(6)
+    expect(injuryYears(withRealm(newGame('a'), realmAt('shen', 0)))).toBe(1000)
+  })
+
+  it('道境落败：养伤超过步时限时只走到时限，身死回档神境初期', () => {
+    const g: GameState = {
+      ...newGame('a'),
+      time: { year: 100, birthYear: -16 },
+      realm: { realmId: 'dao', stage: 0, cultivation: 1000, daoSteps: 9 },
+      daoStepStartYear: 100 - 999_999 + 100,
+    }
+    // 这一步已经走了 999_899 年，历练 1 年后剩 100 年，养伤 1000 年只能走 100 年，随即回档
+    const { game, events } = applyBattleResult(g, plan(), 'defeat')
+    expect(game.realm).toEqual(realmAt('shen', 0, 0))
+    expect(game.daoStepStartYear).toBeUndefined()
+    expect(events.map((e) => e.text)).toContain('道境一步错，身死道消，回到神境初期')
+  })
+
+  it('死亡后不能结算', () => {
+    expect(() => applyBattleResult({ ...mid(), status: 'dead' }, plan(), 'win')).toThrow()
+  })
+
+  it('不修改传入的状态', () => {
+    const g = mid()
+    const snap = JSON.stringify(g)
+    applyBattleResult(g, plan(), 'defeat')
+    expect(JSON.stringify(g)).toBe(snap)
+  })
+})
+
+describe('战利品', () => {
+  const loot = { name: '赤焰内丹', kind: '材料' as const, description: '妖兽体内凝成的内丹，隐隐发烫' }
+  const mid = (): GameState => withRealm(newGame('loot'), realmAt('lianti', 2, 200))
+
+  it('rollLootGrade：用注入的随机数按区间判定，先看最高一档', () => {
+    // 累计阈值：高三 0.001，高二 0.011，高一 0.041，同境界 0.291
+    expect(rollLootGrade(0, 'lianti')).toBe('tianren')
+    expect(rollLootGrade(0.0009, 'lianti')).toBe('tianren')
+    expect(rollLootGrade(0.001, 'lianti')).toBe('riyue')
+    expect(rollLootGrade(0.0109, 'lianti')).toBe('riyue')
+    expect(rollLootGrade(0.011, 'lianti')).toBe('xingchen')
+    expect(rollLootGrade(0.0409, 'lianti')).toBe('xingchen')
+    expect(rollLootGrade(0.041, 'lianti')).toBe('lianti')
+    expect(rollLootGrade(0.2909, 'lianti')).toBe('lianti')
+    expect(rollLootGrade(0.291, 'lianti')).toBeUndefined()
+    expect(rollLootGrade(0.999, 'lianti')).toBeUndefined()
+  })
+
+  it('品级不会低于主角当前大境界，接近顶端时取创世', () => {
+    const order = (id: string) => getRealm(id)!.order
+    for (const r of REALMS) {
+      for (const roll of [0, 0.005, 0.02, 0.1]) {
+        const grade = rollLootGrade(roll, r.id)
+        expect(grade).toBeDefined()
+        expect(order(grade!)).toBeGreaterThanOrEqual(r.order)
+        expect(order(grade!)).toBeLessThanOrEqual(16)
+      }
+    }
+    // 创世境往上数仍是创世；越过创世的档位都封顶为创世
+    expect(rollLootGrade(0, 'chuangshi')).toBe('chuangshi')
+    expect(rollLootGrade(0.005, 'daozhu')).toBe('chuangshi')
+    expect(rollLootGrade(0, 'daowuya')).toBe('chuangshi')
+  })
+
+  it('planBattle 按品级掉落：同境界约 25%，高一境界约 3%，同种子可复现', () => {
+    expect(planBattle(newGame('x')).plan.lootGrade).toBe(planBattle(newGame('x')).plan.lootGrade)
+    const n = 20000
+    const counts: Record<string, number> = {}
+    let withLoot = 0
+    let g = newGame('loot-dist')
+    for (let i = 0; i < n; i++) {
+      const r = planBattle(g)
+      g = r.game
+      expect(r.plan.hasLoot).toBe(r.plan.lootGrade !== undefined)
+      if (r.plan.lootGrade) {
+        withLoot++
+        counts[r.plan.lootGrade] = (counts[r.plan.lootGrade] ?? 0) + 1
+        expect(getRealm(r.plan.lootGrade)!.order).toBeGreaterThanOrEqual(1)
+      }
+    }
+    expect(counts['lianti']! / n).toBeGreaterThan(0.22)
+    expect(counts['lianti']! / n).toBeLessThan(0.28)
+    expect(counts['xingchen']! / n).toBeGreaterThan(0.02)
+    expect(counts['xingchen']! / n).toBeLessThan(0.04)
+    expect(withLoot / n).toBeGreaterThan(0.26)
+    expect(withLoot / n).toBeLessThan(0.32)
+  })
+
+  it('enemySchemaFor(true) 缺少 loot 时校验失败；(false) 不要求', () => {
+    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'] }
+    expect(enemySchemaFor(true).safeParse(e).success).toBe(false)
+    expect(enemySchemaFor(true).safeParse({ ...e, loot }).success).toBe(true)
+    expect(enemySchemaFor(false).safeParse(e).success).toBe(true)
+    expect(enemySchema.safeParse({ ...e, loot }).success).toBe(true)
+    expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '神' } }).success).toBe(false)
+    expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '种类名太长了' } }).success).toBe(false)
+    expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '玉佩' } }).success).toBe(true)
+  })
+
+  it('新游戏行囊为空', () => {
+    expect(newGame('a').inventory).toEqual([])
+  })
+
+  it('胜利且有战利品：进行囊，带编号和获得年份，并加事件', () => {
+    const { game, events } = applyBattleResult(mid(), plan({ hasLoot: true, lootGrade: 'xingchen' }), 'win', loot)
+    expect(game.inventory).toHaveLength(1)
+    expect(game.inventory[0]).toMatchObject({ ...loot, obtainedYear: 1, grade: 'xingchen' })
+    expect(game.inventory[0]!.id).toMatch(/^item-1-/)
+    expect(events.map((e) => e.text)).toContain('获得战利品：赤焰内丹（星辰境·材料）')
+  })
+
+  it('连续获得的物品编号不同，不修改传入状态', () => {
+    const g = mid()
+    const snap = JSON.stringify(g)
+    const p = plan({ hasLoot: true, lootGrade: 'lianti' })
+    const a = applyBattleResult(g, p, 'win', loot).game
+    const b = applyBattleResult(a, p, 'win', loot).game
+    expect(b.inventory.map((i) => i.id)).toHaveLength(2)
+    expect(new Set(b.inventory.map((i) => i.id)).size).toBe(2)
+    expect(JSON.stringify(g)).toBe(snap)
+  })
+
+  it('胜利但没有战利品：行囊不变', () => {
+    expect(applyBattleResult(mid(), plan(), 'win').game.inventory).toEqual([])
+  })
+
+  it('逃遁和落败拿不到战利品', () => {
+    for (const outcome of ['escape', 'defeat'] as const) {
+      const { game, events } = applyBattleResult(mid(), plan({ hasLoot: true, lootGrade: 'lianti' }), outcome, loot)
+      expect(game.inventory).toEqual([])
+      expect(events.every((e) => !e.text.includes('战利品'))).toBe(true)
+    }
+  })
+})
+
+describe('combatModule', () => {
+  it('已注册，依赖 realm 和 time，提示词文件都存在于约定名', () => {
+    expect(modules.map((m) => m.id)).toContain('combat')
+    expect(combatModule.deps).toEqual(['realm', 'time'])
+    expect(Object.values(combatModule.prompts ?? {}).sort()).toEqual([
+      'choice.md',
+      'enemy.md',
+      'narrate-ending.md',
+      'narrate-to-choice.md',
+    ])
+    const order = new ModuleRegistry(modules).resolveOrder().map((m) => m.id)
+    expect(order.indexOf('combat')).toBeGreaterThan(order.indexOf('realm'))
+    expect(order.indexOf('combat')).toBeGreaterThan(order.indexOf('time'))
+  })
+})

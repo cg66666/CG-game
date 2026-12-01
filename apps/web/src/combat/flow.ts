@@ -1,0 +1,311 @@
+// 一场战斗的完整流程：定安排 → 生成敌人 → （叙事 → 抉择）× N → 判定 → 结局叙事 → 结算。
+// 任何一步出错（含取消）都只追加一条系统提示，本次历练作废：不结算，不花时间。
+import {
+  ageOf,
+  applyBattleResult,
+  choiceSchemaFor,
+  enemySchemaFor,
+  formatRealm,
+  formatRealmStatus,
+  artifactsPromptText,
+  battlePowerText,
+  lootPromptText,
+  rollArtifacts,
+  OUTCOME_LABELS,
+  parsePrompt,
+  planBattle,
+  realmSystemText,
+  renderPrompt,
+  resolveBattle,
+  TIER_LABELS,
+  timeoutAnswer,
+  type BattlePlan,
+  type Choice,
+  type ChoicePlan,
+} from '@cg-game/engine'
+import type { ChatMessage, LlmClient, ModelTier } from '@cg-game/llm'
+import { useGameStore, type CombatChoiceUi, type CombatPhase } from '../game/store'
+import { checkReady, getLlmClient } from '../llm'
+import { promptFiles } from '../prompts/files'
+
+interface LoadedPrompt {
+  tier: ModelTier
+  temperature: number | undefined
+  body: string
+}
+
+const PROMPT_FILES = {
+  enemy: 'enemy.md',
+  narrateToChoice: 'narrate-to-choice.md',
+  choice: 'choice.md',
+  narrateEnding: 'narrate-ending.md',
+} as const
+type PromptKey = keyof typeof PROMPT_FILES
+
+/** 读取并解析战斗提示词；档位和温度取各自的 frontmatter */
+export function loadCombatPrompts(): Record<PromptKey, LoadedPrompt> {
+  const out = {} as Record<PromptKey, LoadedPrompt>
+  for (const key of Object.keys(PROMPT_FILES) as PromptKey[]) {
+    const name = PROMPT_FILES[key]
+    const file = promptFiles.find((f) => f.moduleDir === 'combat' && f.name === name)
+    if (!file) throw new Error(`找不到战斗提示词 ${name}`)
+    const { meta, body } = parsePrompt(file.source)
+    out[key] = { tier: meta.model ?? 'fast', temperature: meta.temperature, body }
+  }
+  return out
+}
+
+/** 渲染提示词，变量缺失就报错（变量必须全部填上） */
+function render(p: LoadedPrompt, vars: Record<string, string>): ChatMessage[] {
+  const { text, missing } = renderPrompt(p.body, vars)
+  if (missing.length > 0) throw new Error(`提示词变量未填：${missing.join('、')}`)
+  return [{ role: 'user', content: text }]
+}
+
+const store = () => useGameStore.getState()
+
+/** 更新战斗界面状态（只在这场战斗还是当前战斗时生效） */
+function patchCombat(ctrl: AbortController, patch: { phase?: CombatPhase; choice?: CombatChoiceUi | undefined }) {
+  useGameStore.setState((s) => (s.combat?.abort === ctrl ? { combat: { ...s.combat, ...patch } } : {}))
+}
+
+/** 流式叙事：追加一条 narration 条目，边生成边更新文字，返回完整文字 */
+async function streamNarration(
+  client: LlmClient,
+  p: LoadedPrompt,
+  vars: Record<string, string>,
+  label: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const messages = render(p, vars)
+  store().appendEntry('narration', '')
+  let acc = ''
+  const r = await client.streamText({
+    tier: p.tier,
+    temperature: p.temperature,
+    label,
+    messages,
+    signal,
+    onDelta: (d) => {
+      acc += d
+      store().updateLastEntry(acc)
+    },
+  })
+  const text = r.text.trim()
+  store().updateLastEntry(text)
+  signal.throwIfAborted()
+  return text
+}
+
+/** 等玩家选；限时的到点自动按超时处理（视为选了第一个错误选项） */
+function waitForChoice(
+  ctrl: AbortController,
+  choice: Choice,
+  cp: ChoicePlan,
+): Promise<{ index: number; timedOut: boolean }> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      ctrl.signal.removeEventListener('abort', onAbort)
+    }
+    const finish = (index: number, timedOut: boolean) => {
+      cleanup()
+      resolve({ index, timedOut })
+    }
+    const onAbort = () => {
+      cleanup()
+      reject(ctrl.signal.reason ?? new DOMException('已取消', 'AbortError'))
+    }
+    if (ctrl.signal.aborted) return onAbort()
+    ctrl.signal.addEventListener('abort', onAbort)
+
+    const seconds = cp.timed ? cp.timeLimitSeconds : null
+    let done = false
+    const ui: CombatChoiceUi = {
+      prompt: choice.prompt,
+      options: choice.options.map((o) => o.text),
+      deadline: seconds === null ? null : Date.now() + seconds * 1000,
+      totalSeconds: seconds,
+      resolve: (index) => {
+        if (done || index < 0 || index >= choice.options.length) return
+        done = true
+        finish(index, false)
+      },
+    }
+    if (seconds !== null) {
+      timer = setTimeout(() => {
+        if (done) return
+        done = true
+        finish(timeoutAnswer(choice), true)
+      }, seconds * 1000)
+    }
+    patchCombat(ctrl, { phase: 'choosing', choice: ui })
+  })
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+async function runBattle(ctrl: AbortController, prompts: Record<PromptKey, LoadedPrompt>): Promise<void> {
+  const signal = ctrl.signal
+  const client = getLlmClient()
+
+  // 1. 定好这一场的安排；随机数状态立即写回，作废后再来也不会重复同一场
+  const planned = planBattle(store().game)
+  store().setGame(planned.game)
+  const plan: BattlePlan = planned.plan
+  const { game } = planned
+  const base = {
+    realmSystem: realmSystemText(),
+    playerRealm: formatRealmStatus(game.realm),
+    playerAge: String(ageOf(game.time)),
+    terrain: plan.terrain,
+    tier: TIER_LABELS[plan.tier],
+    // 实力对比：主角战力（含属性实物）与敌人战力的比值
+    power: battlePowerText(game, plan),
+  }
+
+  // 2. 生成敌人
+  patchCombat(ctrl, { phase: 'preparing' })
+  const enemyRealmText = formatRealm(plan.enemyRealm)
+  const er = await client.generateObject({
+    tier: prompts.enemy.tier,
+    temperature: prompts.enemy.temperature,
+    label: 'combat:enemy',
+    messages: render(prompts.enemy, {
+      realmSystem: base.realmSystem,
+      playerRealm: base.playerRealm,
+      enemyRealm: enemyRealmText,
+      tier: base.tier,
+      kind: plan.kind,
+      terrain: plan.terrain,
+      element: plan.element,
+      loot: lootPromptText(plan),
+    }),
+    schema: enemySchemaFor(plan.hasLoot),
+    signal,
+  })
+  signal.throwIfAborted()
+  const enemy = er.object
+  store().appendEntry('system', `遭遇 ${enemy.name}（${enemy.title}，${enemyRealmText}）`)
+  const enemyText = `${enemy.name}，${enemy.title}，${enemyRealmText}。${enemy.appearance.replace(/[。.]+$/, '')}。能力：${enemy.abilities.join('；')}`
+
+  // 3. 叙事与抉择（选错、超时不中断，后面的抉择照常出现，最后一起掷骰）
+  const story: string[] = []
+  const choiceLines: string[] = []
+  const answers: boolean[] = []
+  const storyText = () => (story.length > 0 ? story.join('\n\n') : '（无）')
+
+  for (const cp of plan.choices) {
+    patchCombat(ctrl, { phase: 'narrating', choice: undefined })
+    const segment = await streamNarration(
+      client,
+      prompts.narrateToChoice,
+      {
+        realmSystem: base.realmSystem,
+        playerRealm: base.playerRealm,
+        playerAge: base.playerAge,
+        enemy: enemyText,
+        terrain: base.terrain,
+        story: storyText(),
+        tier: base.tier,
+        power: base.power,
+      },
+      'combat:narrate',
+      signal,
+    )
+    story.push(segment)
+
+    const cr = await client.generateObject({
+      tier: prompts.choice.tier,
+      temperature: prompts.choice.temperature,
+      label: 'combat:choice',
+      messages: render(prompts.choice, {
+        playerRealm: base.playerRealm,
+        enemy: enemyText,
+        story: storyText(),
+        timed: cp.timed ? '限时' : '不限时',
+      }),
+      schema: choiceSchemaFor(cp.timed),
+      signal,
+    })
+    signal.throwIfAborted()
+    const choice = cr.object
+
+    const picked = await waitForChoice(ctrl, choice, cp)
+    const option = choice.options[picked.index]!
+    store().appendEntry('action', picked.timedOut ? '时间已到，你来不及抉择' : `你选择了：${option.text}`)
+    answers.push(option.correct)
+    choiceLines.push(
+      picked.timedOut
+        ? `局面：${choice.prompt}；你没来得及选择（超时未选，视为选了：${option.text}，错误）`
+        : `局面：${choice.prompt}；你选择了：${option.text}（${option.correct ? '正确' : '错误'}）`,
+    )
+    // 让后文知道玩家做了什么
+    story.push(`（${picked.timedOut ? `你来不及抉择，被迫${option.text}` : `你选择了：${option.text}`}）`)
+  }
+
+  // 4. 判定结果，写结局
+  patchCombat(ctrl, { phase: 'ending', choice: undefined })
+  // 这一战触发的实物（各自独立掷骰），再按它们的加成判定结果
+  const rolled = rollArtifacts(store().game, 'combat')
+  const resolved = resolveBattle(plan, answers, rolled.game, rolled.triggered)
+  await streamNarration(
+    client,
+    prompts.narrateEnding,
+    {
+      realmSystem: base.realmSystem,
+      playerRealm: base.playerRealm,
+      playerAge: base.playerAge,
+      enemy: enemyText,
+      terrain: base.terrain,
+      story: storyText(),
+      choices: choiceLines.length > 0 ? choiceLines.join('\n') : '（无）',
+      outcome: OUTCOME_LABELS[resolved.outcome],
+      power: base.power,
+      artifacts: artifactsPromptText(rolled.triggered, resolved.outcome),
+    },
+    'combat:ending',
+    signal,
+  )
+
+  // 5. 结算
+  // 战利品只有「有」才算数；遭遇提示里不透露有没有
+  store().commitResult(applyBattleResult(resolved.game, plan, resolved.outcome, plan.hasLoot ? enemy.loot : undefined, rolled.triggered))
+}
+
+/** 外出历练：开始一场战斗。已在战斗中、已坐化、设置不可用时不开打。 */
+export async function startBattle(): Promise<void> {
+  const st = store()
+  if (st.combat || st.game.status === 'dead') return
+
+  let prompts: Record<PromptKey, LoadedPrompt>
+  try {
+    prompts = loadCombatPrompts()
+  } catch (e) {
+    st.appendEntry('system', `无法外出历练：${errorMessage(e)}`)
+    return
+  }
+  for (const tier of new Set(Object.values(prompts).map((p) => p.tier))) {
+    const notReady = checkReady(tier)
+    if (notReady) {
+      st.appendEntry('system', `无法外出历练：${notReady}。请先到设置页（#/settings）完成 LLM 配置。`)
+      return
+    }
+  }
+
+  const ctrl = new AbortController()
+  st.setCombat({ phase: 'preparing', abort: ctrl })
+  try {
+    await runBattle(ctrl, prompts)
+  } catch (e) {
+    // 开新游戏打断的：状态已清空，不再追加提示
+    if (store().combat?.abort !== ctrl) return
+    const msg = ctrl.signal.aborted ? '已取消' : errorMessage(e)
+    store().appendEntry('system', `推演失败：${msg}，本次历练作废`)
+  } finally {
+    if (store().combat?.abort === ctrl) store().setCombat(null)
+  }
+}

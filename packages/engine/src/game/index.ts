@@ -1,4 +1,15 @@
 import { hashSeed, nextRandom } from '../random'
+import type { Item } from './item'
+import {
+  ARTIFACT_NOTES,
+  ITEMS,
+  consumableValue,
+  countEffect,
+  rollArtifacts,
+  type ArtifactEffect,
+  type ItemCategory,
+  type ItemEffect,
+} from './items'
 import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
 import {
   REALM_NUMBERS,
@@ -16,6 +27,9 @@ import {
 } from '../modules/realm'
 
 export type { TimeState }
+export * from './item'
+export * from './items'
+export * from './attributes'
 
 export interface GameState {
   version: 1
@@ -26,8 +40,17 @@ export interface GameState {
   realm: RealmState
   /** 道境当前这一步从哪一年开始 */
   daoStepStartYear?: number
+  /** 行囊 */
+  inventory: Item[]
+  /** 消耗品留下的效果：下一次突破的成功率加成（突破后清零）、疗伤次数（下一次落败不必养伤） */
+  buffs: Buffs
   status: 'alive' | 'dead'
   deathReason?: string
+}
+
+export interface Buffs {
+  breakthroughBonus: number
+  healCharges: number
 }
 
 export interface GameEvent {
@@ -41,7 +64,29 @@ export interface ActionResult {
 }
 
 /** 暂时固定的道境步数。TODO：以后由「道」模块按所修之道的强度决定。 */
-const TEMP_DAO_STEPS = 9
+export const DEFAULT_DAO_STEPS = 9
+
+/** 旧存档里的物品：可能没有品级、类别、效果 */
+export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<Pick<Item, 'grade' | 'category' | 'effect'>>
+
+/**
+ * 补齐旧存档缺的字段：
+ * - 版本 1 没有行囊，补成空的；
+ * - 物品没有品级，补成炼体（lianti）；
+ * - 物品没有类别和效果：种类是「丹药」的改成消耗品（加修为），其余改成实物、没有效果；
+ * - 没有 buffs，补成 0。
+ * 已是新结构的原样保留。
+ */
+export function upgradeSavedGame(
+  game: Omit<GameState, 'inventory' | 'buffs'> & { inventory?: LegacyItem[]; buffs?: Buffs },
+): GameState {
+  const inventory = (Array.isArray(game.inventory) ? game.inventory : []).map((item): Item => {
+    const category: ItemCategory = item.category ?? (item.kind === '丹药' ? 'consumable' : 'artifact')
+    const effect: ItemEffect | null = item.effect !== undefined ? item.effect : item.kind === '丹药' ? 'exp' : null
+    return { ...item, grade: item.grade ?? 'lianti', category, effect }
+  })
+  return { ...game, inventory, buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 } }
+}
 
 export function newGame(seed: string): GameState {
   return {
@@ -50,6 +95,8 @@ export function newGame(seed: string): GameState {
     rng: hashSeed(seed),
     time: { ...INITIAL_TIME },
     realm: { realmId: 'lianti', stage: 0, cultivation: 0 },
+    inventory: [],
+    buffs: { breakthroughBonus: 0, healCharges: 0 },
     status: 'alive',
   }
 }
@@ -77,38 +124,76 @@ function daoDeath(game: GameState, events: GameEvent[]): GameState {
   return next
 }
 
+/**
+ * 把想要经过的年数按寿元和道境步时限截断：年龄最多走到寿元，道境这一步最多走到时限那一年。
+ * 打坐、战斗养伤等一切「花时间」的动作先用它算出实际年数。
+ */
+export function clampYears(game: GameState, years: number): number {
+  let actual = years
+  const lifespan = lifespanOf(game)
+  if (lifespan !== null) actual = Math.min(actual, Math.max(0, lifespan - ageOf(game.time)))
+  if (isDao(game.realm) && game.daoStepStartYear !== undefined) {
+    const limit = REALM_NUMBERS['dao']?.stepTimeLimitYears
+    if (limit !== undefined) actual = Math.min(actual, Math.max(0, limit - (game.time.year - game.daoStepStartYear)))
+  }
+  return actual
+}
+
+/**
+ * 时间前进（年数已截断过）并做死亡检查：道境步时到限则身死回档神境初期，寿元耗尽则坐化。
+ * 检查事件追加到 events。
+ */
+export function elapse(game: GameState, years: number, events: GameEvent[]): GameState {
+  const next: GameState = { ...game, time: advanceYears(game.time, years) }
+  if (isDao(next.realm) && next.daoStepStartYear !== undefined && isDaoStepTimeUp(next.time.year - next.daoStepStartYear)) {
+    return daoDeath(next, events)
+  }
+  if (isLifespanExhausted(next.realm.realmId, ageOf(next.time))) {
+    events.push({ kind: 'narration', text: '寿元耗尽，油尽灯枯，端坐而逝。' })
+    return { ...next, status: 'dead', deathReason: '寿元耗尽，坐化' }
+  }
+  return next
+}
+
+/** 花掉若干年：先截断再推进并做死亡检查。返回实际经过的年数。 */
+export function spendTime(game: GameState, years: number, events: GameEvent[]): { game: GameState; years: number } {
+  const actual = clampYears(game, years)
+  return { game: elapse(game, actual, events), years: actual }
+}
+
 /** 打坐若干年（正整数）。寿元、道境步时限、临破线（到线自动出关）都会截断实际年数。 */
 export function meditateYears(game: GameState, years: number): ActionResult {
   assertAlive(game)
   if (!Number.isInteger(years) || years <= 0) throw new Error('打坐年数必须是正整数')
   const events: GameEvent[] = []
 
-  let actual = years
-  const lifespan = lifespanOf(game)
-  const age = ageOf(game.time)
-  if (lifespan !== null) actual = Math.min(years, Math.max(0, lifespan - age))
-
-  // 道境：只走到这一步的时限那一年
-  if (isDao(game.realm) && game.daoStepStartYear !== undefined) {
-    const limit = REALM_NUMBERS['dao']?.stepTimeLimitYears
-    if (limit !== undefined) actual = Math.min(actual, Math.max(0, limit - (game.time.year - game.daoStepStartYear)))
-  }
-
+  let actual = clampYears(game, years)
   const speed = REALM_NUMBERS[game.realm.realmId]?.meditationPerYear ?? 0
   // 先按 0 年结算一次，拿到已晋升过小境界的状态和当前修炼状态
   const settled = meditate(game.realm, 0)
 
+  // 打坐中触发的实物：只有这次打坐真的会涨修为时才掷骰
+  let g0 = game
+  let boost = 1
+  if (speed > 0 && settled.phase === 'cultivating' && actual > 0) {
+    const rolled = rollArtifacts(game, 'meditation')
+    g0 = rolled.game
+    const n = countEffect(rolled.triggered, 'meditationExp')
+    boost = 1 + ITEMS.meditationExpBonus * n
+    for (const item of rolled.triggered) events.push({ kind: 'system', text: artifactEvent(item) })
+  }
+
   if (speed > 0) {
     if (settled.phase === 'cultivating') {
-      // 打坐到临破线就自动出关，不白白消耗寿元
-      actual = Math.min(actual, Math.ceil((vergeLine(settled.state) - settled.state.cultivation) / speed))
+      // 打坐到临破线就自动出关，不白白消耗寿元（速度提高后按提高后的速度算）
+      actual = Math.min(actual, Math.ceil((vergeLine(settled.state) - settled.state.cultivation) / (speed * boost)))
     } else {
       actual = 0
     }
   }
 
-  const m = meditate(game.realm, actual)
-  let next: GameState = { ...game, realm: m.state, time: advanceYears(game.time, actual) }
+  // 速度提高 = 等效年数变多；meditate 仍然最多涨到临破线
+  const m = meditate(game.realm, actual * boost)
 
   if (speed === 0) {
     if (actual > 0) events.push({ kind: 'system', text: `闭关 ${actual} 年，此境界无法靠打坐增加修为` })
@@ -121,12 +206,7 @@ export function meditateYears(game: GameState, years: number): ActionResult {
     events.push({ kind: 'system', text: `闭关打坐 ${actual} 年，修为 +${fmt(m.gained)}${tail}` })
   }
 
-  if (isDao(game.realm) && next.daoStepStartYear !== undefined && isDaoStepTimeUp(next.time.year - next.daoStepStartYear)) {
-    next = daoDeath(next, events)
-  } else if (isLifespanExhausted(next.realm.realmId, ageOf(next.time))) {
-    events.push({ kind: 'narration', text: '寿元耗尽，油尽灯枯，端坐而逝。' })
-    next = { ...next, status: 'dead', deathReason: '寿元耗尽，坐化' }
-  }
+  const next = elapse({ ...g0, realm: m.state }, actual, events)
   return { game: next, events }
 }
 
@@ -140,10 +220,12 @@ export function breakthrough(game: GameState, options: { pillBonus?: number; rol
     roll = v
     rng = nextState
   }
-  // TODO：进入道境所需步数以后由「道」模块决定，暂时固定为 TEMP_DAO_STEPS
-  const result = attemptBreakthrough(game.realm, roll, { pillBonus: options.pillBonus ?? 0, daoSteps: TEMP_DAO_STEPS })
+  // TODO：进入道境所需步数以后由「道」模块决定，暂时固定为 DEFAULT_DAO_STEPS
+  // 破境丹的加成和传入的丹药加成相加，不论成败都用掉
+  const pillBonus = (options.pillBonus ?? 0) + game.buffs.breakthroughBonus
+  const result = attemptBreakthrough(game.realm, roll, { pillBonus, daoSteps: DEFAULT_DAO_STEPS })
   const events: GameEvent[] = []
-  let next: GameState = { ...game, rng, realm: result.state }
+  let next: GameState = { ...game, rng, realm: result.state, buffs: { ...game.buffs, breakthroughBonus: 0 } }
   if (result.outcome === 'success') {
     events.push({ kind: 'system', text: `突破成功，晋入 ${formatRealm(result.state)}` })
     if (isDao(result.state)) next = { ...next, daoStepStartYear: game.time.year }
@@ -170,4 +252,43 @@ export function gainExternalExperience(game: GameState, amount: number, source: 
   }
   if (realmPhase(r.state) === 'full') events.push({ kind: 'system', text: '修为圆满，可以尝试突破' })
   return { game: next, events }
+}
+
+/** 实物发动的事件文字，如「玄龟甲发动：护住修为」 */
+export function artifactEvent(item: Item): string {
+  const note = item.effect && item.effect in ARTIFACT_NOTES ? ARTIFACT_NOTES[item.effect as ArtifactEffect].event : '生效'
+  return `${item.name}发动：${note}`
+}
+
+/**
+ * 使用消耗品（用一次就从行囊移除）：
+ * - exp：加修为，走外部经验，可以越过临破；
+ * - breakthrough：加到下一次突破的成功率加成，可叠加；
+ * - heal：疗伤次数 +1，下一次落败不必养伤。
+ * 实物、没有效果的物品不能使用。
+ */
+export function useItem(game: GameState, itemId: string): ActionResult {
+  assertAlive(game)
+  const item = game.inventory.find((i) => i.id === itemId)
+  if (!item) throw new Error('行囊里没有这件物品')
+  if (item.category !== 'consumable') throw new Error(`${item.name}是实物，不能使用，它会在对应的场合自动生效`)
+  const rest = game.inventory.filter((i) => i.id !== itemId)
+  const base: GameState = { ...game, inventory: rest }
+
+  if (item.effect === 'exp') {
+    const amount = consumableValue(item, game.realm) ?? 0
+    const r = gainExternalExperience(base, amount, '服用')
+    return { game: r.game, events: [{ kind: 'system', text: `服下${item.name}，修为 +${fmt(amount)}` }, ...r.events.slice(1)] }
+  }
+  if (item.effect === 'breakthrough') {
+    const bonus = consumableValue(item, game.realm) ?? 0
+    const total = Math.round((game.buffs.breakthroughBonus + bonus) * 10_000) / 10_000
+    const next: GameState = { ...base, buffs: { ...base.buffs, breakthroughBonus: total } }
+    return { game: next, events: [{ kind: 'system', text: `服下${item.name}，下一次突破成功率 +${Math.round(bonus * 10_000) / 100}%` }] }
+  }
+  if (item.effect === 'heal') {
+    const next: GameState = { ...base, buffs: { ...base.buffs, healCharges: base.buffs.healCharges + 1 } }
+    return { game: next, events: [{ kind: 'system', text: `服下${item.name}，下一次落败不必养伤` }] }
+  }
+  throw new Error(`${item.name}没有效果，不能使用`)
 }

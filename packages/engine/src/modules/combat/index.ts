@@ -1,0 +1,396 @@
+import { defineModule } from '../../module'
+import { COMBAT, ELEMENTS, ENEMY_KINDS, TERRAINS, TIER_LABELS, rewardRatioFor, tierOfOffset, type Tier } from './data'
+import {
+  CATEGORY_LABELS,
+  DEFAULT_DAO_STEPS,
+  EFFECT_LABELS,
+  ITEMS,
+  ARTIFACT_NOTES,
+  artifactEvent,
+  clampYears,
+  combatPower,
+  enemyPower,
+  playerAttributes,
+  powerComparisonText,
+  winChanceByPower,
+  countEffect,
+  elapse,
+  gainExternalExperience,
+  lifespanOf,
+  spendTime,
+  type ActionResult,
+  type ArtifactEffect,
+  type GameEvent,
+  type GameState,
+  type Item,
+  type ItemCategory,
+  type ItemData,
+  type ItemEffect,
+} from '../../game'
+import { nextRandom } from '../../random'
+import { REALMS, getRealm, requiredCultivation, stageCount, type RealmState } from '../realm'
+
+export * from './data'
+export * from './schemas'
+
+/** 一次抉择的安排（内容由 AI 现场生成，这里只定限时与否） */
+export interface ChoicePlan {
+  timed: boolean
+  /** 限时抉择的秒数；不限时为 null */
+  timeLimitSeconds: number | null
+}
+
+/** 一场战斗开打前由代码定好的安排 */
+export interface BattlePlan {
+  /** 敌人比主角高几个小境界（负数为低） */
+  offset: number
+  /** 由偏移得出的强弱档，用于提示词的「弱于 / 相当于 / 强于 / 远强于」 */
+  tier: Tier
+  enemyRealm: RealmState
+  /** 敌人战力 = 敌人位置的境界基础值 × 随机(0.9–1.1)，开打前就定好 */
+  enemyPower: number
+  kind: string
+  terrain: string
+  element: string
+  choices: ChoicePlan[]
+  /** 战利品的品级（大境界的 realmId）；没有战利品时不存在。不对玩家透露，胜利后才拿得到 */
+  lootGrade?: string
+  /** 战利品的类别（消耗品 / 实物）和效果，掉落时由代码决定；AI 只写外观和来历 */
+  lootCategory?: ItemCategory
+  lootEffect?: ItemEffect
+  /** 敌人是否带战利品（= lootGrade 有值） */
+  hasLoot: boolean
+}
+
+export type BattleOutcome = 'win' | 'escape' | 'defeat'
+
+export const OUTCOME_LABELS: Record<BattleOutcome, string> = { win: '胜利', escape: '成功逃遁', defeat: '落败' }
+
+const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+
+function lastStage(realmId: string): number {
+  const realm = getRealm(realmId)
+  if (!realm) throw new Error(`未知境界：${realmId}`)
+  return realm.flags.dynamicSteps ? DEFAULT_DAO_STEPS - 1 : Math.max(0, realm.stages.length - 1)
+}
+
+function makeState(realmId: string, stage: number): RealmState {
+  const realm = getRealm(realmId)
+  const s: RealmState = { realmId, stage, cultivation: 0 }
+  if (realm?.flags.dynamicSteps) s.daoSteps = DEFAULT_DAO_STEPS
+  return s
+}
+
+/** 往上走一个小境界：最后一个小境界则进入下一个大境界的第一个小境界；到顶返回 null */
+function stepUp(s: RealmState): RealmState | null {
+  if (s.stage + 1 < stageCount(s)) return { ...s, stage: s.stage + 1 }
+  const here = getRealm(s.realmId)
+  const next = here && REALMS.find((r) => r.order === here.order + 1)
+  return next ? makeState(next.id, 0) : null
+}
+
+/** 往下走一个小境界：第一个小境界则落到上一个大境界的最后一个小境界；到底返回 null */
+function stepDown(s: RealmState): RealmState | null {
+  if (s.stage > 0) return { ...s, stage: s.stage - 1 }
+  const here = getRealm(s.realmId)
+  const prev = here && REALMS.find((r) => r.order === here.order - 1)
+  return prev ? makeState(prev.id, lastStage(prev.id)) : null
+}
+
+/**
+ * 按偏移算出敌人所在的境界位置（修为不重要，记 0）：offset 为正往上、为负往下，逐个小境界移动，
+ * 可以跨进相邻的大境界，到顶（创世圆满）或到底（炼体一境）就停住。道境里沿用主角的步数。
+ */
+export function enemyRealmFor(player: RealmState, offset: number): RealmState {
+  if (!getRealm(player.realmId)) throw new Error(`未知境界：${player.realmId}`)
+  let cur: RealmState = { ...player, cultivation: 0 }
+  for (let i = 0; i < Math.abs(offset); i++) {
+    const next = offset > 0 ? stepUp(cur) : stepDown(cur)
+    if (!next) break
+    cur = next
+  }
+  return cur
+}
+
+/**
+ * 按一个 [0, 1) 的随机数判定战利品品级：从最高的一档往下累加概率，落入哪档就是哪档的品级，都没落入返回 undefined。
+ * 品级 = 主角当前大境界往上数 offset 个大境界，超出最高境界取最高境界。
+ */
+export function rollLootGrade(roll: number, playerRealmId: string): string | undefined {
+  const here = getRealm(playerRealmId)
+  if (!here) throw new Error(`未知境界：${playerRealmId}`)
+  const top = REALMS[REALMS.length - 1]!
+  let acc = 0
+  for (const { offset, chance } of [...COMBAT.lootGradeChances].sort((a, b) => b.offset - a.offset)) {
+    acc += chance
+    if (roll < acc) return (REALMS.find((r) => r.order === here.order + offset) ?? top).id
+  }
+  return undefined
+}
+
+/** 按权重表（键 → 权重）抽一个键 */
+function pickKey<K extends string>(weights: Record<K, number>, rng: number): [K, number] {
+  const keys = Object.keys(weights) as K[]
+  const [i, next] = pickWeighted(
+    keys.map((k) => weights[k]),
+    rng,
+  )
+  return [keys[i]!, next]
+}
+
+/** 填进 enemy.md 的 loot 变量：没有战利品是「无」，有则写明品级、类别和效果 */
+export function lootPromptText(plan: BattlePlan): string {
+  if (!plan.lootGrade) return '无'
+  const parts = [`有，品级：${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}`]
+  if (plan.lootCategory) parts.push(`类别：${CATEGORY_LABELS[plan.lootCategory]}`)
+  if (plan.lootEffect) parts.push(`效果：${EFFECT_LABELS[plan.lootEffect]}`)
+  return parts.join('，')
+}
+
+/** 按权重抽下标，返回 [下标, 新随机数状态] */
+function pickWeighted(weights: readonly number[], rng: number): [number, number] {
+  const [v, next] = nextRandom(rng)
+  const total = weights.reduce((a, b) => a + b, 0)
+  let acc = 0
+  for (let i = 0; i < weights.length; i++) {
+    acc += weights[i]!
+    if (v * total < acc) return [i, next]
+  }
+  return [weights.length - 1, next]
+}
+
+function pickOne<T>(list: readonly T[], rng: number): [T, number] {
+  const [v, next] = nextRandom(rng)
+  return [list[Math.min(list.length - 1, Math.floor(v * list.length))]!, next]
+}
+
+/** 掷出这一场战斗的安排：对手强弱、敌人境界、灵感词、抉择次数及各次是否限时。随机数状态写回返回的 game。 */
+export function planBattle(game: GameState): { plan: BattlePlan; game: GameState } {
+  if (game.status === 'dead') throw new Error('主角已坐化，无法外出历练')
+
+  const [count, r1] = pickWeighted(COMBAT.choiceCountWeights, game.rng)
+  const [offsetIndex, r2] = pickWeighted(
+    COMBAT.offsetWeights.map((w) => w.weight),
+    r1,
+  )
+  const offset = COMBAT.offsetWeights[offsetIndex]!.offset
+  const [kind, r3] = pickOne(ENEMY_KINDS, r2)
+  const [terrain, r4] = pickOne(TERRAINS, r3)
+  const [element, r5] = pickOne(ELEMENTS, r4)
+
+  let rng = r5
+  const choices: ChoicePlan[] = []
+  for (let i = 0; i < count; i++) {
+    const [v, next] = nextRandom(rng)
+    rng = next
+    const timed = v < COMBAT.timedChance
+    choices.push({ timed, timeLimitSeconds: timed ? COMBAT.timeLimitSeconds : null })
+  }
+
+  // 敌人的位置和战力（敌人没有宝物）
+  const enemyRealm = enemyRealmFor(game.realm, offset)
+  const [power, rPower] = enemyPower(enemyRealm, rng)
+  rng = rPower
+
+  const [lootRoll, r6] = nextRandom(rng)
+  const lootGrade = rollLootGrade(lootRoll, game.realm.realmId)
+  // 有战利品时再掷类别和效果
+  let rngAfter = r6
+  let lootCategory: ItemCategory | undefined
+  let lootEffect: ItemEffect | undefined
+  if (lootGrade !== undefined) {
+    ;[lootCategory, rngAfter] = pickKey(ITEMS.categoryWeights, rngAfter)
+    ;[lootEffect, rngAfter] =
+      lootCategory === 'consumable'
+        ? pickKey(ITEMS.consumableEffectWeights, rngAfter)
+        : pickKey(ITEMS.artifactEffectWeights, rngAfter)
+  }
+
+  const plan: BattlePlan = {
+    offset,
+    tier: tierOfOffset(offset),
+    enemyRealm,
+    enemyPower: power,
+    kind,
+    terrain,
+    element,
+    choices,
+    hasLoot: lootGrade !== undefined,
+  }
+  if (lootGrade !== undefined) plan.lootGrade = lootGrade
+  if (lootCategory !== undefined) plan.lootCategory = lootCategory
+  if (lootEffect !== undefined) plan.lootEffect = lootEffect
+  return { plan, game: { ...game, rng: rngAfter } }
+}
+
+/**
+ * 抉择修正后的胜率：战力胜率 + 选对次数 × correctBonus − 选错次数 × wrongPenalty + 实物加成，限制在 [minWinChance, 0.95]
+ * @param base 战力胜率（winChanceByPower）
+ * @param bonus 实物（combatWin）带来的胜率加成
+ */
+export function winChanceWithAnswers(base: number, answers: boolean[], bonus = 0): number {
+  const right = answers.filter(Boolean).length
+  const wrong = answers.length - right
+  const raw = base + right * COMBAT.correctBonus - wrong * COMBAT.wrongPenalty + bonus
+  return Math.min(0.95, Math.max(COMBAT.minWinChance, raw))
+}
+
+/** 主角当前战力 / 敌人战力 */
+export function powerRatio(game: GameState, plan: BattlePlan): number {
+  return combatPower(playerAttributes(game).total) / plan.enemyPower
+}
+
+/** 实力对比的一句话（提示词的 power 变量）；敌人境界高于主角、主角又有属性实物加成时补一句「（你有宝物加持）」 */
+export function battlePowerText(game: GameState, plan: BattlePlan): string {
+  const { bonus } = playerAttributes(game)
+  const boosted = plan.offset >= 1 && bonus.atk + bonus.def + bonus.agi + bonus.spi > 0
+  return powerComparisonText(powerRatio(game, plan), boosted)
+}
+
+/** 触发的战斗实物（combatWin）给这一战所有胜负掷骰增加的胜率 */
+export function combatWinBonus(triggered: Item[]): number {
+  return countEffect(triggered, 'combatWin') * ITEMS.combatWinBonus
+}
+
+/**
+ * 这一战中真正发挥了作用的实物：combatWin 总是算；combatExp 只在胜利时；combatGuard 只在落败时。
+ * 用于事件和结局叙事的「发动的宝物」。
+ */
+export function activeArtifacts(triggered: Item[], outcome: BattleOutcome): Item[] {
+  return triggered.filter(
+    (i) =>
+      i.effect === 'combatWin' ||
+      (i.effect === 'combatExp' && outcome === 'win') ||
+      (i.effect === 'combatGuard' && outcome === 'defeat'),
+  )
+}
+
+/** 填进 narrate-ending.md 的 artifacts 变量：每行一件，如「玄龟甲：落败时护住修为」；没有就填「（无）」 */
+export function artifactsPromptText(triggered: Item[], outcome: BattleOutcome): string {
+  const list = activeArtifacts(triggered, outcome)
+  if (list.length === 0) return '（无）'
+  return list.map((i) => `${i.name}：${ARTIFACT_NOTES[i.effect as ArtifactEffect].story}`).join('\n')
+}
+
+/**
+ * 按作者规则判定结果。answers 是每次抉择选对没对（超时算选错），数量必须等于抉择数：
+ * - 战力胜率 = winChanceByPower(主角战力 / 敌人战力)，主角战力来自 playerAttributes(game)（含属性实物）；
+ * - 全对（有抉择）：敌人战力不高于主角一定胜利；高于主角则按 strongerAllCorrectWinChance 掷骰，赢了胜利，否则成功逃遁；
+ * - 有选错：战斗继续到全部抉择结束，再按 winChanceWithAnswers 掷骰，赢了胜利，输了落败；
+ * - 没有抉择：按战力胜率（加实物加成）掷骰，输了就是落败。
+ * triggered 是这一战触发的实物（先用 rollArtifacts(game, 'combat') 掷出）：combatWin 的件数给胜率加成
+ * （受 [minWinChance, 0.95] 约束；「更强且全对」的掷骰最高到 1）。
+ */
+export function resolveBattle(
+  plan: BattlePlan,
+  answers: boolean[],
+  game: GameState,
+  triggered: Item[] = [],
+): { outcome: BattleOutcome; game: GameState } {
+  if (answers.length !== plan.choices.length) throw new Error('抉择答案数量与安排的抉择数不一致')
+  const bonus = combatWinBonus(triggered)
+  const mine = combatPower(playerAttributes(game).total)
+
+  if (answers.includes(false) || plan.choices.length === 0) {
+    const [v, rng] = nextRandom(game.rng)
+    const chance = winChanceWithAnswers(winChanceByPower(mine / plan.enemyPower), answers, bonus)
+    return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
+  }
+  if (plan.enemyPower <= mine) return { outcome: 'win', game }
+  const [v, rng] = nextRandom(game.rng)
+  return { outcome: v < Math.min(1, COMBAT.strongerAllCorrectWinChance + bonus) ? 'win' : 'escape', game: { ...game, rng } }
+}
+
+/** 落败养伤的年数 */
+export function injuryYears(game: GameState): number {
+  const life = lifespanOf(game)
+  if (life === null) return COMBAT.injuryYearsInfinite
+  return Math.max(1, Math.ceil(life * COMBAT.injuryLifespanRatio))
+}
+
+/**
+ * 结算战斗：先过 yearsPerBattle 年；
+ * 胜利按比例给经验；落败扣修为再养伤（花时间，可能把寿元耗尽）；逃遁无奖惩。
+ * 胜利且敌人带战利品（loot，品级取 plan.lootGrade）时放进行囊；逃遁和落败拿不到。
+ * 过程中坐化（寿元耗尽、道境超时回档）就不再结算奖惩。
+ * triggered 是这一战触发的实物：combatExp 在胜利时让经验 ×(1 + 0.5 × 件数)；combatGuard 在落败时不扣修为；
+ * 落败时有疗伤次数（buffs.healCharges）就消耗一次，免掉养伤。
+ */
+export function applyBattleResult(
+  game: GameState,
+  plan: BattlePlan,
+  outcome: BattleOutcome,
+  loot?: ItemData,
+  triggered: Item[] = [],
+): ActionResult {
+  if (game.status === 'dead') throw new Error('主角已坐化，无法结算战斗')
+  const events: GameEvent[] = []
+  const realmBefore = game.realm.realmId
+  let g = spendTime(game, COMBAT.yearsPerBattle, events).game
+  if (g.status === 'dead' || g.realm.realmId !== realmBefore) return { game: g, events }
+
+  if (outcome === 'escape') {
+    events.push({ kind: 'system', text: '成功逃遁' })
+    return { game: g, events }
+  }
+
+  const required = requiredCultivation(g.realm)
+  if (outcome === 'win') {
+    const [v, rng] = nextRandom(g.rng)
+    const expBoost = 1 + ITEMS.combatExpBonus * countEffect(triggered, 'combatExp')
+    const exp = Math.max(1, Math.round(required * rewardRatioFor(plan.offset) * (0.8 + 0.4 * v) * expBoost))
+    for (const item of activeArtifacts(triggered, 'win')) events.push({ kind: 'system', text: artifactEvent(item) })
+    const r = gainExternalExperience({ ...g, rng }, exp, '战斗')
+    // 第一条是「战斗所得」，换成战斗专用的文字
+    events.push({ kind: 'system', text: `战斗胜利，修为 +${fmt(exp)}` }, ...r.events.slice(1))
+    let won = r.game
+    if (loot && plan.lootGrade) {
+      const [idRoll, rng2] = nextRandom(won.rng)
+      const item: Item = {
+        ...loot,
+        id: `item-${won.time.year}-${Math.floor(idRoll * 0x100000000).toString(36)}`,
+        obtainedYear: won.time.year,
+        grade: plan.lootGrade,
+        category: plan.lootCategory ?? 'artifact',
+        effect: plan.lootEffect ?? null,
+      }
+      won = { ...won, rng: rng2, inventory: [...won.inventory, item] }
+      events.push({ kind: 'system', text: `获得战利品：${loot.name}（${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}·${loot.kind}）` })
+    }
+    return { game: won, events }
+  }
+
+  for (const item of activeArtifacts(triggered, 'defeat')) events.push({ kind: 'system', text: artifactEvent(item) })
+  const guarded = countEffect(triggered, 'combatGuard') > 0
+  const loss = guarded ? 0 : Math.min(g.realm.cultivation, Math.floor(required * COMBAT.defeatLossRatio))
+  g = { ...g, realm: { ...g.realm, cultivation: g.realm.cultivation - loss } }
+  const lossText = guarded ? '修为未损' : `修为 -${fmt(loss)}`
+
+  if (g.buffs.healCharges > 0) {
+    // 疗伤丹药生效：免于养伤，不花时间
+    g = { ...g, buffs: { ...g.buffs, healCharges: g.buffs.healCharges - 1 } }
+    events.push({ kind: 'system', text: `落败负伤，${lossText}` })
+    events.push({ kind: 'system', text: '疗伤丹药生效，免于养伤' })
+    return { game: g, events }
+  }
+
+  const injury = clampYears(g, injuryYears(g))
+  events.push({ kind: 'system', text: `落败负伤，${lossText}，养伤 ${fmt(injury)} 年` })
+  g = elapse(g, injury, events)
+  return { game: g, events }
+}
+
+export { TIER_LABELS }
+
+export const combatModule = defineModule<undefined>({
+  id: 'combat',
+  name: '战斗',
+  description: '外出历练：开打时由 AI 即时生成敌人，叙事中随机插入抉择，选对才能取胜',
+  deps: ['realm', 'time'],
+  prompts: {
+    enemy: 'enemy.md',
+    narrateToChoice: 'narrate-to-choice.md',
+    choice: 'choice.md',
+    narrateEnding: 'narrate-ending.md',
+  },
+})

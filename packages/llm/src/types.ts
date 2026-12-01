@@ -16,6 +16,8 @@ export interface LlmConfig {
   supportsJsonSchema?: boolean
   /** 结构化输出校验失败后的最大修复重试次数，默认 2 */
   maxRepairs?: number
+  /** 额外请求参数，原样合并进请求体；如通义千问关闭思考用 { enable_thinking: false } */
+  extraBody?: Record<string, unknown>
 }
 
 export interface ChatMessage {

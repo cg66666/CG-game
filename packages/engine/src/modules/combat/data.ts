@@ -1,0 +1,83 @@
+// 战斗数据【草稿】：由 Claude 拟定，作者可改。改这里的词和数字即可，不用动其他文件。
+//
+// - 词库：每场战斗用种子随机数从里面抽一个，塞进「生成敌人」的提示词当灵感，让 AI 不总写同一类敌人。
+// - COMBAT：战斗数值，字段含义见各行注释。
+
+export const ENEMY_KINDS = ['妖兽', '魔修', '散修', '傀儡', '邪灵', '古尸', '异虫', '剑修', '体修', '阵法师', '药人', '山精'] as const
+
+export const TERRAINS = ['山林', '古墓', '荒原', '雪岭', '沼泽', '废城', '海岛', '峡谷', '溶洞', '古战场', '竹海', '荒漠'] as const
+
+export const ELEMENTS = ['金', '木', '水', '火', '土', '风', '雷', '冰', '毒', '幻'] as const
+
+/** 对手相对主角的强弱（按小境界偏移分档） */
+export type Tier = 'weaker' | 'equal' | 'stronger' | 'muchStronger'
+
+export const TIER_LABELS: Record<Tier, string> = { weaker: '弱于', equal: '相当于', stronger: '强于', muchStronger: '远强于' }
+
+/** 偏移（敌人比主角高几个小境界，负数为低）→ 强弱档：小于 0 弱于，等于 0 相当于，1 强于，2 及以上远强于 */
+export function tierOfOffset(offset: number): Tier {
+  if (offset < 0) return 'weaker'
+  if (offset === 0) return 'equal'
+  return offset === 1 ? 'stronger' : 'muchStronger'
+}
+
+export const COMBAT = {
+  /** 一场里插入 0 / 1 / 2 次抉择的概率 */
+  choiceCountWeights: [0.3, 0.5, 0.2],
+  /** 每次抉择是限时的概率 */
+  timedChance: 0.5,
+  /** 限时抉择的秒数 */
+  timeLimitSeconds: 30,
+  /**
+   * 敌人比主角高几个小境界（负数为低）的概率；可以跨进相邻的大境界，到顶或到底就停住。
+   * 胜率由主角战力与敌人战力的比值决定（见 game/attributes.ts 的 winChanceByPower），不再按强弱查表。
+   */
+  offsetWeights: [
+    { offset: -1, weight: 0.25 },
+    { offset: 0, weight: 0.4 },
+    { offset: 1, weight: 0.2 },
+    { offset: 2, weight: 0.1 },
+    { offset: 3, weight: 0.05 },
+  ],
+  /**
+   * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 选对次数 × correctBonus − 选错次数 × wrongPenalty + combatWin 实物加成, minWinChance, 0.95)
+   */
+  correctBonus: 0.15,
+  wrongPenalty: 0.25,
+  minWinChance: 0.05,
+  /** 抉择全对且敌人战力高于主角：这个概率胜利，否则成功逃遁；敌人战力不高于主角时一定胜利 */
+  strongerAllCorrectWinChance: 0.5,
+  /**
+   * 战利品的品级（品级就是境界）：offset 是相对主角当前大境界往上数几个大境界（超出创世取创世），
+   * chance 是掷到这一档的概率。只会得到品级不低于主角当前大境界的物品；判定时从最高的一档往下累加，都没落入就没有战利品。
+   */
+  lootGradeChances: [
+    { offset: 0, chance: 0.25 },
+    { offset: 1, chance: 0.03 },
+    { offset: 2, chance: 0.01 },
+    { offset: 3, chance: 0.001 },
+  ],
+  /** 胜利经验 = 当前小境界所需修为 × 比例（按敌人偏移，超出表的取最近一档）× 随机(0.8–1.2) */
+  rewardRatios: [
+    { offset: -1, ratio: 0.1 },
+    { offset: 0, ratio: 0.2 },
+    { offset: 1, ratio: 0.35 },
+    { offset: 2, ratio: 0.5 },
+    { offset: 3, ratio: 0.7 },
+  ],
+  /** 落败损失修为 = 当前小境界所需修为 × 此比例，最低到 0，不掉小境界 */
+  defeatLossRatio: 0.2,
+  /** 养伤年数 = 寿元 × 此比例，至少 1 年 */
+  injuryLifespanRatio: 0.02,
+  /** 寿命无限的境界养伤年数 */
+  injuryYearsInfinite: 1000,
+  /** 每次外出历练花的年数 */
+  yearsPerBattle: 1,
+}
+
+/** 某个偏移对应的胜利经验比例：超出表的取最近一档 */
+export function rewardRatioFor(offset: number): number {
+  const list = COMBAT.rewardRatios
+  const clamped = Math.min(list[list.length - 1]!.offset, Math.max(list[0]!.offset, offset))
+  return list.find((r) => r.offset === clamped)?.ratio ?? list[list.length - 1]!.ratio
+}

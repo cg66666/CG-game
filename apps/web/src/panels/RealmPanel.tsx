@@ -2,13 +2,18 @@ import { useState } from 'react'
 import {
   PHASE_LABELS,
   REALM_NUMBERS,
+  ATTR_KEYS,
+  ATTR_LABELS,
   breakthroughChance,
+  combatPower,
   formatRealm,
+  playerAttributes,
   realmPhase,
   requiredCultivation,
   vergeLine,
   type RealmPhase,
 } from '@cg-game/engine'
+import { startBattle } from '../combat/flow'
 import { ageLifespanText, formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 
@@ -28,6 +33,7 @@ export function RealmPanel() {
   const meditate = useGameStore((s) => s.meditate)
   const breakthrough = useGameStore((s) => s.breakthrough)
   const gainExp = useGameStore((s) => s.gainExp)
+  const inCombat = useGameStore((s) => s.combat !== null)
   const [expText, setExpText] = useState('100')
 
   const { realm } = game
@@ -36,17 +42,21 @@ export function RealmPanel() {
   const required = requiredCultivation(realm)
   const verge = vergeLine(realm)
   const speed = REALM_NUMBERS[realm.realmId]?.meditationPerYear ?? 0
-  const chance = breakthroughChance(realm.realmId)
+  const attrs = playerAttributes(game)
+  const pillBonus = game.buffs.breakthroughBonus
+  const chance = breakthroughChance(realm.realmId, pillBonus)
 
   const meditateBlock = dead
     ? '已坐化'
-    : speed === 0
-      ? '此境界无法靠打坐增加修为'
-      : phase === 'verge'
-        ? '已达临破，打坐无法再精进，需在外历练补足修为'
-        : phase === 'full'
-          ? '修为已圆满，等待突破'
-          : null
+    : inCombat
+      ? '历练进行中'
+      : speed === 0
+        ? '此境界无法靠打坐增加修为'
+        : phase === 'verge'
+          ? '已达临破，打坐无法再精进，需在外历练补足修为'
+          : phase === 'full'
+            ? '修为已圆满，等待突破'
+            : null
 
   const exp = Number(expText)
   const expValid = expText.trim() !== '' && Number.isFinite(exp) && exp > 0
@@ -92,6 +102,23 @@ export function RealmPanel() {
         <dd className="m-0 text-ink">第 {formatNumber(game.time.year)} 年</dd>
       </dl>
 
+      <section aria-label="属性" className="flex flex-col gap-2">
+        <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-soft" data-testid="attributes">
+          {ATTR_KEYS.map((k) => (
+            <div key={k} className="flex items-baseline justify-between gap-2">
+              <dt>{ATTR_LABELS[k]}</dt>
+              <dd className="m-0 text-ink" data-attr={k}>
+                {formatNumber(attrs.total[k])}
+                {attrs.bonus[k] > 0 && <span className="text-gold">（+{formatNumber(Math.round(attrs.bonus[k]))}）</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <div className="text-xs text-ink-soft">
+          战力 <span className="text-ink" data-testid="combat-power">{formatNumber(combatPower(attrs.total))}</span>
+        </div>
+      </section>
+
       <section aria-label="打坐" className="flex flex-col gap-2">
         <div className="flex flex-wrap gap-2">
           {MEDITATE_OPTIONS.map((y) => (
@@ -103,14 +130,29 @@ export function RealmPanel() {
         {meditateBlock && !dead && <p className="m-0 text-xs leading-relaxed text-ink-soft">{meditateBlock}</p>}
       </section>
 
+      <section aria-label="历练" className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className={BTN} disabled={dead || inCombat} onClick={() => void startBattle()}>
+            {inCombat ? '历练中……' : '外出历练'}
+          </button>
+          <span className="text-xs text-ink-soft">遭遇敌人，花 1 年；胜得修为，败则负伤</span>
+        </div>
+        {game.buffs.healCharges > 0 && (
+          <p className="m-0 text-xs text-gold">疗伤 ×{game.buffs.healCharges}（下次落败免养伤）</p>
+        )}
+      </section>
+
       <section aria-label="突破" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={BTN} disabled={dead || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
+          <button type="button" className={BTN} disabled={dead || inCombat || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
             突破
           </button>
           <span className="text-xs text-ink-soft">
             {chance === null ? '已是最高境界' : `成功率 ${Math.round(chance * 10_000) / 100}%`}
           </span>
+          {pillBonus > 0 && chance !== null && (
+            <span className="text-xs text-gold">破境丹加成 +{Math.round(pillBonus * 10_000) / 100}%</span>
+          )}
         </div>
         {realm.realmId === 'tongtian' && (
           <p className="m-0 text-xs leading-relaxed text-gold">突破踏天境需渡雷劫。</p>
@@ -138,7 +180,7 @@ export function RealmPanel() {
             onChange={(e) => setExpText(e.target.value)}
             className="min-h-11 min-w-0 flex-1 rounded-sm border border-line bg-paper px-3 text-base text-ink focus:border-gold focus:outline-none"
           />
-          <button type="submit" className={BTN} disabled={dead || !expValid}>
+          <button type="submit" className={BTN} disabled={dead || inCombat || !expValid}>
             获得经验
           </button>
         </form>

@@ -167,6 +167,21 @@ export function SettingsPage() {
             </span>
           </label>
 
+          <label className="flex min-h-11 items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1.5 size-4 accent-cinnabar"
+              checked={s.disableThinking}
+              onChange={(e) => patch({ disableThinking: e.target.checked })}
+            />
+            <span>
+              <span className="block">关闭模型思考（推荐）</span>
+              <span className="block text-xs text-ink-soft">
+                通义千问等模型默认先思考再回答，关闭后快几倍、省大量 token；服务商报参数错误时取消勾选
+              </span>
+            </span>
+          </label>
+
           <div className="flex flex-wrap items-center gap-3">
             <button type="submit" className={btnPrimaryCls}>
               保存

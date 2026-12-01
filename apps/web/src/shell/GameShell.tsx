@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { CombatPanel } from '../combat/CombatPanel'
+import { startBattle } from '../combat/flow'
 import { useGameStore } from '../game/store'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
 import { ActionBar } from './ActionBar'
-import { demoActions } from './demo'
+import { demoActions, ENTER_COMBAT } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
 import { EmptySlot, PanelSlot, PanelView } from './PanelSlot'
@@ -20,11 +22,20 @@ const ASIDE = 'min-h-0 overflow-y-auto overscroll-contain bg-paper-2/60'
 
 export function GameShell() {
   const entries = useGameStore((s) => s.entries)
-  const send = useGameStore((s) => s.sendAction)
+  const sendAction = useGameStore((s) => s.sendAction)
+  const combatPhase = useGameStore((s) => s.combat?.phase ?? null)
+  const inCombat = combatPhase !== null
+  // 「外出历练」选项走战斗流程，其余文字仍是占位
+  const send = (text: string) => (text === ENTER_COMBAT ? void startBattle() : sendAction(text))
   const [tab, setTab] = useState(PLAY_TAB)
   const layout = useLayout()
 
   const mobile = layout === 'mobile'
+
+  // 手机上战斗开始（可能从「境界」标签发起）或进入下一阶段时，切回「推演」标签
+  useEffect(() => {
+    if (mobile && combatPhase !== null) setTab(PLAY_TAB)
+  }, [mobile, combatPhase])
   const showMain = !mobile || tab === PLAY_TAB
   const activePanel = panels.find((p) => p.id === tab)
 
@@ -43,7 +54,7 @@ export function GameShell() {
         {showMain && (
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             <NarrativeView entries={entries} />
-            <ActionBar actions={demoActions} onSubmit={send} />
+            {inCombat ? <CombatPanel /> : <ActionBar actions={demoActions} onSubmit={send} />}
           </main>
         )}
 

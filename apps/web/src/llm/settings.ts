@@ -11,6 +11,8 @@ export interface LlmSettings {
   modelStrong: string
   modelFast: string
   supportsJsonSchema: boolean
+  /** 关闭模型思考（发送 enable_thinking: false），通义千问等支持，能大幅提速、省 token */
+  disableThinking: boolean
 }
 
 export const STORAGE_KEY = 'cg-game:llm-settings'
@@ -25,6 +27,7 @@ export function defaultSettings(): LlmSettings {
     modelStrong: import.meta.env.VITE_LLM_MODEL_STRONG ?? '',
     modelFast: import.meta.env.VITE_LLM_MODEL_FAST ?? '',
     supportsJsonSchema: false,
+    disableThinking: true,
   }
 }
 
@@ -43,6 +46,7 @@ export function loadSettings(): LlmSettings {
       modelStrong: str(o.modelStrong, d.modelStrong),
       modelFast: str(o.modelFast, d.modelFast),
       supportsJsonSchema: o.supportsJsonSchema === true,
+      disableThinking: o.disableThinking !== false,
     }
   } catch {
     return d
@@ -70,5 +74,6 @@ export function toLlmConfig(s: LlmSettings): LlmConfig {
       fast: s.modelFast.trim() || (proxy ? env.modelFast : ''),
     },
     supportsJsonSchema: s.supportsJsonSchema,
+    ...(s.disableThinking ? { extraBody: { enable_thinking: false } } : {}),
   }
 }

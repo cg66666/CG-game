@@ -1,0 +1,120 @@
+import {
+  ATTR_EFFECTS,
+  ATTR_LABELS,
+  ARTIFACT_MODULES,
+  ARTIFACT_MODULE_LABELS,
+  CATEGORY_LABELS,
+  EFFECT_LABELS,
+  artifactTriggerChance,
+  attributeBonusOf,
+  consumableValue,
+  getRealm,
+  isArtifactExpired,
+  type ArtifactEffect,
+  type Item,
+} from '@cg-game/engine'
+import { formatNumber } from '../game/format'
+import { useGameStore } from '../game/store'
+
+const TAG = 'rounded-sm border px-1.5 py-0.5 text-xs tracking-widest'
+
+const BTN =
+  'min-h-11 rounded-sm border border-gold/60 px-4 font-serif-cn text-sm tracking-widest text-ink hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
+
+/** 消耗品效果的说明，如「修为 +39」「下次突破 +5%」「下次落败免养伤」 */
+function consumableText(item: Item, realm: Parameters<typeof consumableValue>[1]): string {
+  const v = consumableValue(item, realm)
+  if (item.effect === 'exp') return `修为 +${formatNumber(v ?? 0)}`
+  if (item.effect === 'breakthrough') return `下次突破 +${Math.round((v ?? 0) * 10_000) / 100}%`
+  if (item.effect === 'heal') return '下次落败免养伤'
+  return '无效果'
+}
+
+function ItemCard({ item }: { item: Item }) {
+  const game = useGameStore((s) => s.game)
+  const busy = useGameStore((s) => s.combat !== null)
+  const consumeItem = useGameStore((s) => s.consumeItem)
+  const realmId = game.realm.realmId
+  const consumable = item.category === 'consumable'
+  const expired = !consumable && isArtifactExpired(item, realmId)
+  const dead = game.status === 'dead'
+
+  return (
+    <li
+      className={`rounded-sm border border-line px-3 py-2 text-sm ${expired ? 'opacity-60' : ''}`}
+      data-testid="inventory-item"
+      data-expired={expired || undefined}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-serif-cn text-base tracking-widest">{item.name}</span>
+        <span className={`${TAG} border-gold text-gold`}>{item.kind}</span>
+        <span className={`${TAG} border-line text-ink-soft`}>{getRealm(item.grade)?.name ?? item.grade}</span>
+      </div>
+      <p className="m-0 mt-1 text-xs leading-relaxed text-ink-soft">{item.description}</p>
+
+      {item.effect === null ? (
+        <p className="m-0 mt-1 text-xs text-ink-soft">无效果</p>
+      ) : consumable ? (
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1 text-xs leading-relaxed">
+            <div className="text-ink-soft">{EFFECT_LABELS[item.effect]}</div>
+            <div className="text-ink" data-testid="consumable-value">
+              {consumableText(item, game.realm)}
+            </div>
+          </div>
+          <button type="button" className={BTN} disabled={dead || busy} onClick={() => consumeItem(item.id)}>
+            使用
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 text-xs leading-relaxed">
+          <div className="text-ink-soft">
+            {ARTIFACT_MODULE_LABELS[ARTIFACT_MODULES[item.effect as ArtifactEffect]]}：{EFFECT_LABELS[item.effect]}
+          </div>
+          {expired ? (
+            <div className="mt-1 text-ink-soft">已失效（低于你的境界）· 分解 / 买卖 / 送人（待实现）</div>
+          ) : ATTR_EFFECTS[item.effect as ArtifactEffect] ? (
+            <div className="text-ink" data-testid="attr-bonus">
+              常驻：{ATTR_LABELS[ATTR_EFFECTS[item.effect as ArtifactEffect]!]} +{formatNumber(Math.round(attributeBonusOf(item, realmId)?.value ?? 0))}
+            </div>
+          ) : (
+            <div className="text-ink" data-testid="trigger-chance">
+              触发概率 {Math.round(artifactTriggerChance(item, realmId) * 100)}%
+            </div>
+          )}
+        </div>
+      )}
+      <p className="m-0 mt-1 text-xs text-ink-soft">获得于第 {formatNumber(item.obtainedYear)} 年</p>
+    </li>
+  )
+}
+
+function Group({ title, items }: { title: string; items: Item[] }) {
+  if (items.length === 0) return null
+  return (
+    <section aria-label={title} className="flex flex-col gap-2">
+      <h3 className="m-0 text-xs tracking-[0.3em] text-ink-soft">
+        {title}（{items.length}）
+      </h3>
+      <ul className="m-0 flex list-none flex-col gap-3 p-0">
+        {items.map((item) => (
+          <ItemCard key={item.id} item={item} />
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** 行囊：消耗品可以使用；实物被动生效，按当前所在的模块各自掷骰触发。 */
+export function InventoryPanel() {
+  const inventory = useGameStore((s) => s.game.inventory)
+  if (inventory.length === 0) {
+    return <p className="m-0 py-4 text-center text-sm tracking-widest text-ink-soft">行囊空空</p>
+  }
+  return (
+    <div className="flex flex-col gap-4">
+      <Group title={CATEGORY_LABELS.consumable} items={inventory.filter((i) => i.category === 'consumable')} />
+      <Group title={CATEGORY_LABELS.artifact} items={inventory.filter((i) => i.category !== 'consumable')} />
+    </div>
+  )
+}

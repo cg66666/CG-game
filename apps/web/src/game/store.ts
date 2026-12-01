@@ -5,6 +5,8 @@ import {
   gainExternalExperience,
   meditateYears,
   newGame as engineNewGame,
+  upgradeSavedGame,
+  useItem as engineUseItem,
   type ActionResult,
   type GameEvent,
   type GameState,
@@ -12,7 +14,7 @@ import {
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 1
+export const SAVE_VERSION = 4
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -59,19 +61,58 @@ const safeStorage: StateStorage = {
   },
 }
 
+/** 战斗进行到哪一步（只在内存里，不存档；刷新页面等于这次历练作废） */
+export type CombatPhase = 'preparing' | 'narrating' | 'choosing' | 'ending'
+
+export interface CombatChoiceUi {
+  prompt: string
+  options: string[]
+  /** 限时抉择的截止时间（毫秒时间戳）；不限时为 null */
+  deadline: number | null
+  /** 限时抉择的总秒数；不限时为 null */
+  totalSeconds: number | null
+  /** 玩家选了第几项（由界面调用 answerChoice） */
+  resolve: (index: number) => void
+}
+
+export interface CombatUi {
+  phase: CombatPhase
+  /** 取消这场战斗 */
+  abort: AbortController
+  choice?: CombatChoiceUi
+}
+
 interface GameStore {
   game: GameState
   entries: NarrativeEntry[]
+  /** 正在进行的战斗；null 表示没有战斗 */
+  combat: CombatUi | null
   /** 打坐若干年 */
   meditate: (years: number) => void
   /** 尝试突破 */
   breakthrough: () => void
+  /** 使用行囊里的消耗品 */
+  consumeItem: (itemId: string) => void
   /** 外部经验（调试按钮用，以后战斗、奇遇接入） */
   gainExp: (amount: number) => void
   /** 玩家输入或点选的行动（推演尚未接入，只追加条目） */
   sendAction: (text: string) => void
   /** 开新游戏并清空叙事 */
   newGame: () => void
+
+  // ---- 战斗流程用（见 combat/flow.ts） ----
+  /** 追加一条叙事条目 */
+  appendEntry: (kind: NarrativeEntry['kind'], text: string) => void
+  /** 更新最后一条叙事条目的文字（流式叙事边生成边更新） */
+  updateLastEntry: (text: string) => void
+  /** 只更新游戏状态（如战斗开始时写回随机数状态） */
+  setGame: (game: GameState) => void
+  /** 战斗结算：写回游戏状态并追加事件 */
+  commitResult: (result: ActionResult) => void
+  /** 设置战斗界面状态 */
+  setCombat: (combat: CombatUi | null) => void
+  /** 玩家选了抉择的第几项 */
+  answerChoice: (index: number) => void
 }
 
 const toEntries = (events: GameEvent[]): NarrativeEntry[] => events.map((e) => entry(e.kind === 'narration' ? 'narration' : 'system', e.text))
@@ -93,14 +134,38 @@ export const useGameStore = create<GameStore>()(
 
       return {
         ...freshState(),
-        meditate: (years) => run((g) => meditateYears(g, years)),
-        breakthrough: () => run((g) => engineBreakthrough(g)),
-        gainExp: (amount) => run((g) => gainExternalExperience(g, amount, '历练')),
+        combat: null,
+        // 战斗期间所有会改变游戏状态的操作都不响应
+        meditate: (years) => {
+          if (!get().combat) run((g) => meditateYears(g, years))
+        },
+        breakthrough: () => {
+          if (!get().combat) run((g) => engineBreakthrough(g))
+        },
+        consumeItem: (itemId) => {
+          if (!get().combat) run((g) => engineUseItem(g, itemId))
+        },
+        gainExp: (amount) => {
+          if (!get().combat) run((g) => gainExternalExperience(g, amount, '历练'))
+        },
         sendAction: (text) =>
           set((s) => ({
             entries: [...s.entries, entry('action', text), entry('system', '（推演尚未接入）')].slice(-MAX_ENTRIES),
           })),
-        newGame: () => set(freshState()),
+        newGame: () => {
+          get().combat?.abort.abort()
+          set({ ...freshState(), combat: null })
+        },
+        appendEntry: (kind, text) => set((s) => ({ entries: [...s.entries, entry(kind, text)].slice(-MAX_ENTRIES) })),
+        updateLastEntry: (text) =>
+          set((s) => {
+            const last = s.entries[s.entries.length - 1]
+            return last ? { entries: [...s.entries.slice(0, -1), { ...last, text }] } : {}
+          }),
+        setGame: (game) => set({ game }),
+        commitResult: (r) => set((s) => ({ game: r.game, entries: [...s.entries, ...toEntries(r.events)].slice(-MAX_ENTRIES) })),
+        setCombat: (combat) => set({ combat }),
+        answerChoice: (index) => get().combat?.choice?.resolve(index),
       }
     },
     {
@@ -108,10 +173,18 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）
+      migrate: (persisted) => {
+        const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
+        if (p?.game) p.game = upgradeSavedGame(p.game)
+        return persisted as GameStore
+      },
       // 存档结构不对（版本不同、被改坏）就丢弃，用初始的新游戏
       merge: (persisted, current) => {
         const p = persisted as Partial<Pick<GameStore, 'game' | 'entries'>> | undefined
-        if (p?.game?.version === 1 && Array.isArray(p.entries)) return { ...current, game: p.game, entries: p.entries }
+        if (p?.game?.version === 1 && Array.isArray(p.entries)) {
+          return { ...current, game: upgradeSavedGame(p.game), entries: p.entries }
+        }
         return current
       },
     },
