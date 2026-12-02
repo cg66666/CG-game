@@ -74,9 +74,9 @@ export interface BattlePlan {
   hasLoot: boolean
 }
 
-export type BattleOutcome = 'win' | 'escape' | 'defeat'
+export type BattleOutcome = 'win' | 'defeat'
 
-export const OUTCOME_LABELS: Record<BattleOutcome, string> = { win: '胜利', escape: '成功逃遁', defeat: '落败' }
+export const OUTCOME_LABELS: Record<BattleOutcome, string> = { win: '胜利', defeat: '落败' }
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
 
@@ -313,15 +313,13 @@ export type ChoiceAnswer = number | { rating: number; best: number }
 
 /**
  * 按作者规则判定结果。answers 是每次抉择所选选项的评级（4 上策、3 中策、2 下策、1 败招；超时算这次评级最低的选项），数量必须等于抉择数。
- * 元素可以是评级数字（视为这次抉择的最高评级是 4），或 { rating, best }（best 是这次抉择里评级最高的选项的评级）：
+ * 元素可以是评级数字，或 { rating, best }（best 是这次抉择里评级最高的选项的评级，只用于复盘，不影响结果）。结果只有胜利和落败两种，没有「全对必胜」，全对也只是不断加胜率：
  * - 战力对比胜率 p = winChanceByPower(主角战力 / 敌人战力, 大境界差)：基础胜率 0.5 × r（战力翻倍正好 100%，不封顶），只有大境界不同时才有境界压制（除法），主角战力来自 playerAttributes(game)（含属性实物）；
  *   p ≥ 1（或 plan.autoWin）：战力碾压，直接判为胜利，不掷骰、不看抉择；
  *   p < 1：p + 正向评级加成之和（对方高大境界时除以 3^|d|）+ 负向评级加成之和 + 宝物 / 功法加成，最后截断到 [minWinChance, 1]；
- * - 全对（有抉择，每次都选了这次抉择里评级最高的选项）：敌人战力不高于主角一定胜利；高于主角则按 strongerAllCorrectWinChance 掷骰，赢了胜利，否则成功逃遁；
- * - 有没选最佳的：战斗继续到全部抉择结束，再按 winChanceWithAnswers（战力胜率 + 各次评级加成之和）掷骰，赢了胜利，输了落败；
- * - 没有抉择：按战力胜率（加实物加成）掷骰，输了就是落败。
+ * - 其余：最终胜率 = winChanceWithAnswers（战力对比胜率 + 评级加成 + 宝物 / 功法加成），截断到 [minWinChance, 1] 后掷一次骰，赢了胜利，输了落败（没有抉择时评级加成为 0）。
  * triggered 是这一战触发的实物（先用 rollArtifacts(game, 'combat') 掷出）：combatWin 的件数给胜率加成
- * （受 [minWinChance, 1] 约束；「更强且全对」的掷骰最高到 1）。
+ * （受 [minWinChance, 1] 约束）。
  */
 export function resolveBattle(
   plan: BattlePlan,
@@ -336,20 +334,10 @@ export function resolveBattle(
   // 战力对比胜率 ≥ 1：直接胜利，不掷胜负随机数
   if (plan.autoWin || winChanceByPower(mine / plan.enemyPower, gap) >= 1) return { outcome: 'win', game }
 
-  const picked = answers.map((a) => (typeof a === 'number' ? { rating: a, best: 4 } : a))
-  if (plan.choices.length === 0 || picked.some((a) => a.rating < a.best)) {
-    const [v, rng] = nextRandom(game.rng)
-    const chance = winChanceWithAnswers(
-      winChanceByPower(mine / plan.enemyPower, gap),
-      picked.map((a) => a.rating),
-      bonus,
-      gap,
-    )
-    return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
-  }
-  if (plan.enemyPower <= mine) return { outcome: 'win', game }
+  const ratings = answers.map((a) => (typeof a === 'number' ? a : a.rating))
+  const chance = winChanceWithAnswers(winChanceByPower(mine / plan.enemyPower, gap), ratings, bonus, gap)
   const [v, rng] = nextRandom(game.rng)
-  return { outcome: v < Math.min(1, COMBAT.strongerAllCorrectWinChance + bonus) ? 'win' : 'escape', game: { ...game, rng } }
+  return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
 }
 
 /** 落败养伤的年数 */
@@ -361,8 +349,8 @@ export function injuryYears(game: GameState): number {
 
 /**
  * 结算战斗：先过 yearsPerBattle 年；
- * 胜利按比例给经验；落败扣修为再养伤（花时间，可能把寿元耗尽）；逃遁无奖惩。
- * 胜利且敌人带战利品（loot，品级取 plan.lootGrade）时放进行囊；逃遁和落败拿不到。
+ * 胜利按比例给经验；落败扣修为再养伤（花时间，可能把寿元耗尽）。
+ * 胜利且敌人带战利品（loot，品级取 plan.lootGrade）时放进行囊；落败拿不到。
  * 过程中坐化（寿元耗尽、道境超时回档）就不再结算奖惩。
  * triggered 是这一战触发的实物：combatExp 在胜利时让经验 ×(1 + 0.5 × 件数)；combatGuard 在落败时不扣修为；
  * 落败时有疗伤次数（buffs.healCharges）就消耗一次，免掉养伤。
@@ -379,11 +367,6 @@ export function applyBattleResult(
   const realmBefore = game.realm.realmId
   let g = spendTime(game, COMBAT.yearsPerBattle, events).game
   if (g.status === 'dead' || g.realm.realmId !== realmBefore) return { game: g, events }
-
-  if (outcome === 'escape') {
-    events.push({ kind: 'system', text: '成功逃遁' })
-    return { game: g, events }
-  }
 
   const required = requiredCultivation(g.realm)
   if (outcome === 'win') {

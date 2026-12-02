@@ -19,6 +19,7 @@ import {
   enemySchemaFor,
   injuryYears,
   planBattle,
+  OUTCOME_LABELS,
   resolveBattle,
   rewardRatioFor,
   rollLootGrade,
@@ -196,7 +197,7 @@ describe('resolveBattle（按战力）', () => {
   const g = newGame('resolve')
   const base = winChanceByPower(1) // 战力相当、同大境界：正好 0.5
 
-  const winRate = (p: BattlePlan, answers: number[], state: GameState = g) => {
+  const winRate = (p: BattlePlan, answers: Parameters<typeof resolveBattle>[1], state: GameState = g) => {
     let s = state
     let wins = 0
     const n = 6000
@@ -204,7 +205,7 @@ describe('resolveBattle（按战力）', () => {
       const r = resolveBattle(p, answers, s)
       s = r.game
       if (r.outcome === 'win') wins++
-      else expect(r.outcome).toBe('defeat') // 没有「更强且全是上策」时不会逃遁
+      else expect(r.outcome).toBe('defeat') // 结果只有胜利和落败两种
     }
     return wins / n
   }
@@ -254,9 +255,9 @@ describe('resolveBattle（按战力）', () => {
     const oneChoice = plan({ enemyRealm: xingchen, enemyPower: 100, choices: [freeChoice] })
     expect(winChanceWithAnswers(winChanceByPower(1, -1), [2], 0, -1)).toBeCloseTo(0.5 / 3 - 0.1, 12)
     expect(winRate(oneChoice, [2])).toBeCloseTo(0.5 / 3 - 0.1, 1)
-    // 「全对时对手是否更强」只看战力，不受压制影响：战力不高于主角就一定胜利，哪怕对方高一个大境界
+    // 全对也不保证：战力相同、对方高一个大境界，全是上策也只有 16.7% + 15% ÷ 3 ≈ 21.7%，会输
     const equalPower = plan({ enemyRealm: xingchen, enemyPower: 100, choices: [freeChoice] })
-    for (let i = 0; i < 50; i++) expect(resolveBattle(equalPower, [4], g).outcome).toBe('win')
+    expect(winRate(equalPower, [4])).toBeCloseTo(0.5 / 3 + 0.15 / 3, 1)
   })
 
   it('战力对比胜率 ≥ 1：不安排抉择、直接胜利、不消耗胜负随机数；< 1 的照常安排抉择', () => {
@@ -324,55 +325,65 @@ describe('resolveBattle（按战力）', () => {
     expect(winChanceWithAnswers(0.6, [], 0.15)).toBeCloseTo(0.75)
   })
 
-  it('按评级算胜率：一上策一中策 +0.20，一下策 −0.10；有中策或下策就不走「全是上策」规则', () => {
+  it('按评级算胜率：一上策一中策 +0.20，一下策 −0.10', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
     expect(winRate(p, [4, 3])).toBeCloseTo(base + 0.2, 1)
     expect(winRate(p, [3, 3])).toBeCloseTo(base + 0.1, 1)
     expect(winRate(plan({ choices: [freeChoice] }), [2])).toBeCloseTo(base - 0.1, 1)
-    // 敌人更弱（但战力对比胜率还不到 100%）时只有全是上策才必胜
-    const weak = plan({ enemyPower: 60, choices: [freeChoice, freeChoice] })
-    expect(resolveBattle(weak, [4, 4], g).game.rng).toBe(g.rng)
-    expect(resolveBattle(weak, [4, 3], g).game.rng).not.toBe(g.rng)
+    // 敌人更弱（战力对比胜率 62.5%）时全是上策也只是 +0.30 → 92.5%，不是必胜
+    const weak = plan({ enemyPower: 80, choices: [freeChoice, freeChoice] })
+    expect(winRate(weak, [4, 4])).toBeCloseTo(0.925, 1)
+    expect(winRate(weak, [4, 4])).toBeLessThan(1)
+    expect(resolveBattle(weak, [4, 4], g).game.rng).not.toBe(g.rng)
   })
 
-  it('抉择全是上策：敌人战力不高于主角，一定胜利，不消耗随机数', () => {
-    for (const enemyPower of [50, 100]) {
-      const p = plan({ enemyPower, choices: [freeChoice, timedChoice] })
-      const r = resolveBattle(p, [4, 4], g)
-      expect(r.outcome).toBe('win')
-      expect(r.game.rng).toBe(g.rng)
-    }
+  it('全对不保证胜利：全是上策也只是不断加胜率，最后统一按概率算胜负', () => {
+    const p = plan({ enemyPower: 100, choices: [freeChoice, timedChoice] }) // 战力相同，p = 50%
+    const rate = winRate(p, [4, 4])
+    expect(rate).toBeCloseTo(base + 2 * COMBAT.ratingBonus[4]!, 1) // 0.8
+    expect(rate).toBeLessThan(0.9)
+    expect(resolveBattle(p, [4, 4], g).game.rng).not.toBe(g.rng) // 掷了一次骰
+    // 最高评级只有中策、选了中策：也只加中策的 0.05，没有「全对」特殊规则
+    expect(winRate(p, [{ rating: 3, best: 3 }, { rating: 3, best: 3 }])).toBeCloseTo(base + 0.1, 1)
+    // {rating, best} 写法和数字写法结果一致
+    expect(resolveBattle(p, [{ rating: 4, best: 4 }, { rating: 4, best: 4 }], g)).toEqual(resolveBattle(p, [4, 4], g))
+    // 敌人更强时全是上策也只是 0.5 × 100/101 + 0.15 ≈ 0.65，会输
+    const stronger = plan({ enemyPower: 101, offset: 1, tier: 'stronger', choices: [timedChoice] })
+    expect(winRate(stronger, [4])).toBeCloseTo(0.5 * (100 / 101) + 0.15, 1)
   })
 
-  it('抉择全是上策：敌人战力高于主角，胜利或成功逃遁各约一半，两种都会出现，不会落败', () => {
-    const p = plan({ enemyPower: 101, offset: 1, tier: 'stronger', choices: [timedChoice] })
+  it('战斗结果只有胜利和落败两种，没有成功逃遁', () => {
+    expect(Object.keys(OUTCOME_LABELS).sort()).toEqual(['defeat', 'win'])
     const seen = new Set<string>()
-    let state = g
-    let wins = 0
-    const n = 4000
-    for (let i = 0; i < n; i++) {
-      const r = resolveBattle(p, [4], state)
-      state = r.game
-      seen.add(r.outcome)
-      if (r.outcome === 'win') wins++
+    let s = g
+    for (const enemyPower of [30, 60, 100, 101, 400, 1000]) {
+      for (const answers of [[4], [3], [2], [1]]) {
+        const p = plan({ enemyPower, choices: [freeChoice] })
+        for (let i = 0; i < 100; i++) {
+          const r = resolveBattle(p, answers, s)
+          s = r.game
+          seen.add(r.outcome)
+        }
+      }
     }
-    expect(seen).toEqual(new Set(['win', 'escape']))
-    expect(wins / n).toBeCloseTo(COMBAT.strongerAllCorrectWinChance, 1)
+    expect(seen).toEqual(new Set(['win', 'defeat']))
   })
 
-  it('「更强」按战力判定：属性高到压过敌人，高一两个小境界的敌人全是上策也必胜', () => {
+  it('战力对比胜率 ≥ 100%（autoWin）仍然直接胜利，不掷骰', () => {
+    const p = plan({ enemyPower: 50, choices: [], autoWin: true })
+    const r = resolveBattle(p, [], g)
+    expect(r.outcome).toBe('win')
+    expect(r.game.rng).toBe(g.rng)
+  })
+
+  it('属性高到压过敌人，全是上策的胜率也随之提高（全对不保证必胜）', () => {
     // 星辰境初期主角（基础战力 ≈ 476）对高 2 个小境界的敌人（星辰境后期，战力 ≈ 673）：基础战力不够
     const player = withRealm(newGame('p'), realmAt('xingchen', 1))
     const enemyRealm = enemyRealmFor(player.realm, 2)
     const enemy = plan({ offset: 2, tier: 'muchStronger', enemyRealm, enemyPower: basePower(enemyRealm), choices: [freeChoice] })
-    let sawEscape = false
-    let s = player
-    for (let i = 0; i < 100; i++) {
-      const r = resolveBattle(enemy, [4], s)
-      s = r.game
-      if (r.outcome === 'escape') sawEscape = true
-    }
-    expect(sawEscape).toBe(true)
+    const plain = winRate(enemy, [4], player)
+    expect(plain).toBeGreaterThan(0.4) // 约 0.35 + 0.15
+    expect(plain).toBeLessThan(0.6)
     // 同品级的属性实物战力只 +7.5，仍不够；高 2 个大境界（天人境）的属性实物战力 +240（→ 716 > 673）才压过敌人
     const boosted: GameState = {
       ...player,
@@ -389,7 +400,9 @@ describe('resolveBattle（按战力）', () => {
         },
       ],
     }
-    for (let i = 0; i < 50; i++) expect(resolveBattle(enemy, [4], boosted).outcome).toBe('win')
+    const withItem = winRate(enemy, [4], boosted)
+    expect(withItem).toBeGreaterThan(plain + 0.1) // 战力 716 对 673：基础约 0.53 + 0.15
+    expect(withItem).toBeLessThan(0.9)
   })
 
   it('答案数量与抉择数不一致时抛错（包括选了败招后提前结束）', () => {
@@ -461,11 +474,11 @@ describe('schema 与 timeoutAnswer', () => {
   })
 })
 
-describe('resolveBattle：「全对」按这次抉择里的最高评级判断', () => {
+describe('resolveBattle：{ rating, best } 写法只用于复盘，不影响结果', () => {
   const g = newGame('best')
   const p = plan({ enemyPower: 400, offset: 2, tier: 'muchStronger', choices: [freeChoice, freeChoice] }) // 敌人比主角强很多
 
-  it('每次都选了最高评级的选项（哪怕最高只有中策）：走全对规则，只会胜利或逃遁，不会落败', () => {
+  it('每次都选了最高评级的选项（哪怕最高只有中策）：也只是加胜率，可能胜利也可能落败', () => {
     const seen = new Set<string>()
     let s = g
     for (let i = 0; i < 300; i++) {
@@ -473,7 +486,7 @@ describe('resolveBattle：「全对」按这次抉择里的最高评级判断', 
       s = r.game
       seen.add(r.outcome)
     }
-    expect(seen).toEqual(new Set(['win', 'escape']))
+    expect(seen).toEqual(new Set(['win', 'defeat']))
   })
 
   it('有一次没选最高评级的：按评级加成掷骰，可能落败', () => {
@@ -485,17 +498,16 @@ describe('resolveBattle：「全对」按这次抉择里的最高评级判断', 
       s = r.game
       if (r.outcome === 'defeat') defeats++
     }
-    expect(defeats).toBeGreaterThan(200) // 战力差距大，胜率只有约 0.05 + 0.2
+    expect(defeats).toBeGreaterThan(150) // 战力差距大，胜率只有约 0.125 + 0.2
   })
 
-  it('数字写法视为最高评级是 4；按评级胜率与 {rating, best} 写法一致', () => {
+  it('数字写法与 {rating, best} 写法结果一致', () => {
     const p1 = plan({ choices: [freeChoice] })
     expect(resolveBattle(p1, [3], g)).toEqual(resolveBattle(p1, [{ rating: 3, best: 4 }], g))
-    // 最高评级是 3 时选 3 是全对：战力不低于敌人时一定胜利且不消耗随机数
-    const weak = plan({ enemyPower: 50, choices: [freeChoice] })
-    const r = resolveBattle(weak, [{ rating: 3, best: 3 }], g)
-    expect(r.outcome).toBe('win')
-    expect(r.game.rng).toBe(g.rng)
+    // best 不影响结果：最高评级是 3 时选 3 也只按中策的 +0.05 算，照样掷骰
+    const weak = plan({ enemyPower: 80, choices: [freeChoice] })
+    expect(resolveBattle(weak, [{ rating: 3, best: 3 }], g)).toEqual(resolveBattle(weak, [3], g))
+    expect(resolveBattle(weak, [{ rating: 3, best: 3 }], g).game.rng).not.toBe(g.rng)
   })
 })
 
@@ -537,13 +549,6 @@ describe('applyBattleResult', () => {
     const { game, events } = applyBattleResult(g, plan(), 'defeat')
     expect(game.realm).toEqual(realmAt('lianti', 2, 0))
     expect(events[0]!.text).toBe('落败负伤，修为 -10，养伤 2 年')
-  })
-
-  it('逃遁：只花历练的 1 年，无奖惩', () => {
-    const { game, events } = applyBattleResult(mid(), plan({ tier: 'stronger' }), 'escape')
-    expect(game.realm).toEqual(mid().realm)
-    expect(game.time.year).toBe(1)
-    expect(events.map((e) => e.text)).toEqual(['成功逃遁'])
   })
 
   it('养伤把寿元耗尽：坐化，年龄停在寿元', () => {
@@ -693,12 +698,10 @@ describe('战利品', () => {
     expect(applyBattleResult(mid(), plan(), 'win').game.inventory).toEqual([])
   })
 
-  it('逃遁和落败拿不到战利品', () => {
-    for (const outcome of ['escape', 'defeat'] as const) {
-      const { game, events } = applyBattleResult(mid(), plan({ hasLoot: true, lootGrade: 'lianti' }), outcome, loot)
-      expect(game.inventory).toEqual([])
-      expect(events.every((e) => !e.text.includes('战利品'))).toBe(true)
-    }
+  it('落败拿不到战利品', () => {
+    const { game, events } = applyBattleResult(mid(), plan({ hasLoot: true, lootGrade: 'lianti' }), 'defeat', loot)
+    expect(game.inventory).toEqual([])
+    expect(events.every((e) => !e.text.includes('战利品'))).toBe(true)
   })
 })
 

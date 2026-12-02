@@ -100,7 +100,7 @@ describe('战利品的类别与效果', () => {
     )
   })
 
-  it('胜利时战利品带上类别和效果；逃遁和落败仍拿不到', () => {
+  it('胜利时战利品带上类别和效果；落败仍拿不到', () => {
     const loot = { name: '赤焰内丹', kind: '内丹', description: '隐隐发烫' }
     const p = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'consumable', lootEffect: 'breakthrough' })
     const won = applyBattleResult(mid(), p, 'win', loot)
@@ -114,7 +114,6 @@ describe('战利品的类别与效果', () => {
       compatibility: 0.7,
     })
     expect(applyBattleResult(mid(), p, 'defeat', loot).game.inventory).toEqual([])
-    expect(applyBattleResult(mid(), p, 'escape', loot).game.inventory).toEqual([])
   })
 })
 
@@ -150,10 +149,12 @@ describe('战斗实物：combatWin', () => {
     expect(rate(p, [4, 1], many)).toBe(1)
   })
 
-  it('对手战力更高且全对：胜利概率 0.5 + 0.15；不会落败', () => {
+  it('对手战力更高且全对：也只是加胜率（0.125 + 0.15 + 0.15），会落败', () => {
     const p = plan({ enemyPower: 400, offset: 2, tier: 'muchStronger', choices: [timedChoice] })
-    expect(rate(p, [4], [art('combatWin')])).toBeCloseTo(0.65, 1)
-    for (let i = 0; i < 200; i++) expect(resolveBattle(p, [4], g, [art('combatWin')]).outcome).not.toBe('defeat')
+    expect(rate(p, [4], [art('combatWin')])).toBeCloseTo(0.425, 1)
+    let defeats = 0
+    for (let i = 0; i < 200; i++) if (resolveBattle(p, [4], g, [art('combatWin')]).outcome === 'defeat') defeats++
+    expect(defeats).toBeGreaterThan(50)
   })
 
   it('其他效果的实物不影响胜率', () => {
@@ -194,7 +195,6 @@ describe('战斗实物：combatExp 与 combatGuard', () => {
     const all = [art('combatWin', { name: '赤焰符' }), art('combatExp', { name: '金丝囊' }), art('combatGuard')]
     expect(activeArtifacts(all, 'win').map((i) => i.name)).toEqual(['赤焰符', '金丝囊'])
     expect(activeArtifacts(all, 'defeat').map((i) => i.name)).toEqual(['赤焰符', '玄龟甲'])
-    expect(activeArtifacts(all, 'escape').map((i) => i.name)).toEqual(['赤焰符'])
     expect(artifactsPromptText([], 'win')).toBe('（无）')
     expect(artifactsPromptText([art('combatGuard')], 'win')).toBe('（无）')
     expect(artifactsPromptText([art('combatGuard')], 'defeat')).toBe('玄龟甲：落败时护住修为')
@@ -216,7 +216,6 @@ describe('疗伤次数', () => {
 
   it('没有落败就不消耗', () => {
     expect(applyBattleResult(healed(1), plan(), 'win').game.buffs.healCharges).toBe(1)
-    expect(applyBattleResult(healed(1), plan(), 'escape').game.buffs.healCharges).toBe(1)
   })
 
   it('免于养伤能避免养伤导致的坐化', () => {
