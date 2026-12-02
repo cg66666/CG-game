@@ -53,9 +53,10 @@ export interface CellKnowledge {
  */
 export function cellKnowledge(game: GameState, cell: GeoCell): CellKnowledge {
   const geo = geoMapOf(game)
-  const known = isCellVisited(game, cell)
   const isLeaf = !cell.child
   const isLowestRegionCell = !!geo && cell.region.level === geo.lowestLevel + 1
+  // 乡野这一级（最低一级区域）：到过它所在的郡县，就能看到这个郡县下所有乡野的描述（作者定的规则）
+  const known = isCellVisited(game, cell) || (isLowestRegionCell && visitedSet(game).has(cell.region.id))
   const slot: DescriptionSlot = isLeaf || isLowestRegionCell ? 'detail' : 'description'
   const raw = slot === 'detail' ? cell.detail : cell.description
   const detailKey = isLeaf ? `loc:${cell.id}` : isLowestRegionCell ? `reg:${cell.region.id}` : null

@@ -1009,7 +1009,7 @@ describe('详细描述：visited、懒加载任务、可见规则', () => {
     expect(cellKnowledge(g1, geoOf(g1).cellById.get(sibling.id)!)).toMatchObject({ known: true, text: null })
   })
 
-  it('可见规则：乡野——身处其中或到过才显示；同一个郡县里没去过的乡野即使有描述也不显示', () => {
+  it('可见规则：乡野——到过它所在的郡县，该郡县下所有乡野的描述都能看到；没到过的郡县下的乡野看不到', () => {
     const g = loadAll(g0)
     const geo = geoOf(g)
     const mineCell = geo.regionById.get(county.id)!.cells.find((c) => c.child!.id === here.region.id)!
@@ -1017,7 +1017,10 @@ describe('详细描述：visited、懒加载任务、可见规则', () => {
     expect(cellKnowledge(g, mineCell).text).toContain('详细描述')
     const other = geo.regionById.get(county.id)!.cells.find((c) => c.child!.id !== here.region.id)!
     expect(other.detail).toBeDefined()
-    expect(cellKnowledge(g, other)).toMatchObject({ known: false, text: null })
+    expect(cellKnowledge(g, other)).toMatchObject({ known: true })
+    expect(cellKnowledge(g, other).text).toContain('详细描述')
+    const otherCounty = geo.regions.find((r) => r.level === county.level && r.id !== county.id)!
+    expect(cellKnowledge(g, otherCounty.cells[0]!)).toMatchObject({ known: false, text: null })
   })
 
   it('可见规则：郡县、州府——身处其中或到过才显示一句话描述；别的郡县看不到', () => {
