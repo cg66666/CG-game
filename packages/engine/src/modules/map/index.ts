@@ -63,7 +63,7 @@ export function terrainTextOf(cell: Pick<GeoCell, 'name' | 'terrain'>): string {
   return `${cell.name}（${cell.terrain}）`
 }
 
-/** 当前所在地的地形文字（外出历练用）；没有地图返回 undefined */
+/** 当前所在地的地形文字（战斗地形用）；没有地图返回 undefined */
 export function locationTerrainText(game: GameState): string | undefined {
   const here = currentLocation(game)
   return here ? terrainTextOf(here.cell) : undefined

@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react'
 import { CombatPanel } from '../combat/CombatPanel'
-import { startBattle } from '../combat/flow'
 import { useGameStore } from '../game/store'
 import { MapProgressOverlay } from '../map/MapProgressOverlay'
 import { TravelEventCard } from '../map/TravelEventCard'
-import { useMapSync } from '../map/flow'
+import { localRegionId, useMapSync, wanderIn } from '../map/flow'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
 import { ActionBar } from './ActionBar'
-import { demoActions, ENTER_COMBAT } from './demo'
+import { demoActions, WANDER_LOCAL } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
 import { EmptySlot, PanelSlot, PanelView } from './PanelSlot'
@@ -30,8 +29,12 @@ export function GameShell() {
   const inCombat = combatPhase !== null
   const hasPendingEvent = useGameStore((s) => s.pendingEvent !== null)
   useMapSync()
-  // 「外出历练」选项走战斗流程，其余文字仍是占位
-  const send = (text: string) => (text === ENTER_COMBAT ? void startBattle() : sendAction(text))
+  // 「游历本地」选项走游历流程，其余文字仍是占位
+  const send = (text: string) => {
+    if (text !== WANDER_LOCAL) return sendAction(text)
+    const id = localRegionId(useGameStore.getState().game)
+    if (id) void wanderIn(id)
+  }
   const [tab, setTab] = useState(PLAY_TAB)
   const layout = useLayout()
 

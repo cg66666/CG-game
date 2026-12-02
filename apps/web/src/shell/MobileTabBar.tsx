@@ -7,7 +7,7 @@ export const PANELS_TAB = '__panels__'
 export function MobileTabBar({ tab, onChange }: { tab: string; onChange: (t: string) => void }) {
   const tabs =
     panels.length > 0
-      ? [{ id: PLAY_TAB, label: '推演' }, ...panels.map((p) => ({ id: p.id, label: p.title }))]
+      ? [{ id: PLAY_TAB, label: '推演' }, ...panels.map((p) => ({ id: p.id, label: p.shortTitle ?? p.title }))]
       : [
           { id: PLAY_TAB, label: '推演' },
           { id: PANELS_TAB, label: '面板' },

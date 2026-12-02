@@ -11,6 +11,7 @@ import {
   detailNotices,
   detailTasks,
   detailsSchemaFor,
+  EVENT_TABLE,
   currentLocation,
   geoMapOf,
   mapSchemaFor,
@@ -25,14 +26,17 @@ import {
   scheduleDetailRetries,
   taskKey,
   travelTo,
+  wander,
   type ActionResult,
   type DetailRequest,
   type DetailTask,
   type MapRequest,
+  type TravelEvent,
   type MapTask,
 } from '@cg-game/engine'
 import type { ChatMessage, ModelTier } from '@cg-game/llm'
-import { startBattle } from '../combat/flow'
+import { EVENT_RUNNERS } from '../events'
+import { narrateIncident } from '../events/incident'
 import { useGameStore } from '../game/store'
 import { checkReady, getLlmClient } from '../llm'
 import { promptFiles } from '../prompts/files'
@@ -333,7 +337,7 @@ export function useMapSync() {
 
 /** 能不能前往：不在战斗、没有待选事件、不在生成地图、没坐化、有地图 */
 export function canTravelNow(s: ReturnType<typeof useGameStore.getState>): boolean {
-  return !s.combat && !s.pendingEvent && !s.mapProgress && s.game.status === 'alive' && s.game.map !== undefined
+  return !s.combat && !s.pendingEvent && !s.mapProgress && !s.wanderBusy && s.game.status === 'alive' && s.game.map !== undefined
 }
 
 /** 前往任意一个最低一级的地点：移动（按距离花年数，得保底经验）→ 掷事件 → 无事 / 事件卡 / 直接开打 */
@@ -362,17 +366,74 @@ export async function travel(cellId: string): Promise<void> {
     store().setPendingEvent(ev)
     return
   }
-  store().appendEntry('narration', '途中遭遇伏击，避无可避。')
-  await startBattle({ plan: ev.plan })
+  store().appendEntry('narration', unavoidableText(ev))
+  await runEvent(ev)
 }
 
-/** 选择「前去一探」：用事件里定好的安排进入战斗 */
+/** 事件分发：按类型找到前端入口（apps/web/src/events/），处理完这件事，这次游历 / 赶路就结束 */
+export async function runEvent(ev: TravelEvent): Promise<void> {
+  await EVENT_RUNNERS[ev.type]({ event: ev, appendEntry: store().appendEntry })
+}
+
+/** 不可避免的事件开始时写进叙事的话：战斗是伏击，其他类型写预兆（如天灾） */
+function unavoidableText(ev: TravelEvent): string {
+  if (ev.type === 'combat') return ev.context === 'wander' ? '游历途中遭遇伏击，避无可避。' : '途中遭遇伏击，避无可避。'
+  return `【${EVENT_TABLE[ev.type].name}】${ev.omen}`
+}
+
+/**
+ * 游历：在一片最低一级区域（乡野）里一直走，直到遇上第一件事为止（见引擎 wander）。
+ * 不在这片区域里会先赶路；遇事时可避免的显示事件卡，不可避免的直接开战；没遇事（或坐化）就结束。
+ * 战斗中、事件待选、生成地图中不能游历。
+ */
+export async function wanderIn(regionId: string): Promise<void> {
+  const st = store()
+  if (!canTravelNow(st)) return
+  let r: ReturnType<typeof wander>
+  try {
+    r = wander(st.game, regionId)
+  } catch (e) {
+    st.appendEntry('system', errorMessage(e))
+    return
+  }
+  store().commitResult({ game: r.game, events: r.events })
+  // 游历中的非交互小事件：写在游历汇总之后、交互事件卡之前；按顺序流式写一段经历，再追加汇总事件
+  if (r.incidents.length > 0) {
+    const seed = r.game.seed
+    store().setWanderBusy(true)
+    try {
+      const previous: string[] = []
+      for (const inc of r.incidents) {
+        const text = await narrateIncident(inc, seed, previous)
+        if (text) previous.push(text)
+        if (store().game.seed !== seed) return
+        for (const e of inc.events) store().appendEntry(e.kind === 'narration' ? 'narration' : 'system', e.text)
+      }
+    } finally {
+      store().setWanderBusy(false)
+    }
+  }
+  if (r.game.status === 'dead' || !r.event) return
+  if (r.event.avoidable) {
+    store().setPendingEvent(r.event)
+    return
+  }
+  store().appendEntry('narration', unavoidableText(r.event))
+  await runEvent(r.event)
+}
+
+/** 当前所在的最低一级区域（乡野）的 id；没有地图返回 undefined */
+export function localRegionId(game: ReturnType<typeof useGameStore.getState>['game']): string | undefined {
+  return currentLocation(game)?.region.id
+}
+
+/** 选择「前去一探」：按事件类型分发到对应的入口（战斗用事件里定好的安排开战，其余是占位模块，只追加一句占位结果） */
 export async function acceptEvent(): Promise<void> {
   const ev = store().pendingEvent
   if (!ev) return
   store().setPendingEvent(null)
   store().appendEntry('action', '前去一探')
-  await startBattle({ plan: ev.plan })
+  await runEvent(ev)
 }
 
 /** 选择「绕道而行」：事件作废（战斗安排的随机数已经用掉，不会重来同一场） */
@@ -382,5 +443,14 @@ export function avoidEvent(): void {
   store().setPendingEvent(null)
   const name = currentLocation(store().game)?.cell.name ?? '目的地'
   store().appendEntry('action', '绕道而行')
-  store().appendEntry('narration', `你察觉前路有异，转而绕道，平安抵达${name}。`)
+  store().appendEntry(
+    'narration',
+    ev.type === 'combat'
+      ? ev.context === 'wander'
+        ? `你察觉前路有异，转而避开，这次游历就到此为止，停在${name}。`
+        : `你察觉前路有异，转而绕道，平安抵达${name}。`
+      : ev.context === 'wander'
+        ? `你不为所动，转身离去，这次游历就到此为止，停在${name}。`
+        : `你不为所动，继续赶路，平安抵达${name}。`,
+  )
 }

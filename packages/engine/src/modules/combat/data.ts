@@ -33,7 +33,7 @@ export const COMBAT = {
   timeLimitSeconds: 30,
   /**
    * 敌人比主角高几个小境界（负数为低）的概率；可以跨进相邻的大境界，到顶或到底就停住。
-   * 胜率由主角战力与敌人战力的比值决定（见 game/attributes.ts 的 winChanceByPower），不再按强弱查表。
+   * 胜率由主角战力与敌人战力的比值决定（见 modules/realm/attributes.ts 的 winChanceByPower），不再按强弱查表。
    */
   offsetWeights: [
     { offset: -1, weight: 0.25 },

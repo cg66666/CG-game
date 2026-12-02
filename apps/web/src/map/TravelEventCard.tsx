@@ -1,4 +1,4 @@
-import { currentLocation } from '@cg-game/engine'
+import { EVENT_TABLE, currentLocation } from '@cg-game/engine'
 import { useGameStore } from '../game/store'
 import { acceptEvent, avoidEvent } from './flow'
 
@@ -13,25 +13,31 @@ export function TravelEventCard() {
   const ev = useGameStore((s) => s.pendingEvent)
   const place = useGameStore((s) => currentLocation(s.game)?.cell.name ?? '此地')
   if (!ev) return null
-  const { risk, reward } = ev.estimate
+  const combat = ev.type === 'combat' ? ev : null
 
   return (
     <div className={WRAP} data-testid="travel-event-card">
       <div className="mx-auto flex max-w-160 flex-col gap-3">
-        <p className="m-0 font-serif-cn text-base leading-relaxed text-cinnabar">抵达{place}之前，前路似有动静……</p>
-        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm leading-relaxed">
+        {combat ? (
+          <p className="m-0 font-serif-cn text-base leading-relaxed text-cinnabar">{ev.context === 'wander' ? '游历途中' : `抵达${place}之前`}，前路似有动静……</p>
+        ) : (
+          <p className="m-0 font-serif-cn text-base leading-relaxed text-cinnabar" data-testid="event-omen">
+            【{EVENT_TABLE[ev.type].name}】{ev.type !== 'combat' ? ev.omen : ''}
+          </p>
+        )}
+        {combat && <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm leading-relaxed">
           <dt className="text-ink-soft">风险</dt>
           <dd className="m-0" data-testid="event-risk">
-            <span className={RISK_STYLE[risk.level]}>{risk.label}</span>
-            <span className="text-ink-soft">　{risk.hint}</span>
+            <span className={RISK_STYLE[combat.estimate.risk.level]}>{combat.estimate.risk.label}</span>
+            <span className="text-ink-soft">　{combat.estimate.risk.hint}</span>
           </dd>
           <dt className="text-ink-soft">收益</dt>
           <dd className="m-0" data-testid="event-reward">
-            <span className={REWARD_STYLE[reward.level]}>{reward.label}</span>
-            <span className="text-ink-soft">　{reward.hint}</span>
+            <span className={REWARD_STYLE[combat.estimate.reward.level]}>{combat.estimate.reward.label}</span>
+            <span className="text-ink-soft">　{combat.estimate.reward.hint}</span>
           </dd>
-        </dl>
-        <p className="m-0 text-xs text-ink-soft">以上只是推测，未必准确。</p>
+        </dl>}
+        {combat && <p className="m-0 text-xs text-ink-soft">以上只是推测，未必准确。</p>}
         <div className="flex gap-2">
           <button
             type="button"

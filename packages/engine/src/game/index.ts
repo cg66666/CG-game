@@ -10,6 +10,7 @@ import {
   type ItemEffect,
 } from './items'
 import { rollPassives, trainTechniques, type Technique, type Triggered } from './techniques'
+import { LUCK } from '../modules/realm/attributes'
 import { validMap } from '../modules/map'
 import type { MapState } from '../modules/map'
 import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
@@ -49,6 +50,8 @@ export interface GameState {
   buffs: Buffs
   /** 已参悟的功法（最多挂载两部，在打坐和游历时修炼）；旧存档没有，迁移时补成空 */
   techniques: Technique[]
+  /** 运：和游历中的非交互小事件挂钩（运越高越容易发生，每发生一次降低）；不计入战力。0–100，新游戏在 40–60 里掷出，旧存档补成 50 */
+  luck: number
   /** 地图（可见的几级区域和当前位置）；旧存档没有，进入游戏时才建（createMapSkeleton） */
   map?: MapState
   status: 'alive' | 'dead'
@@ -87,7 +90,7 @@ export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<P
  * 已是新结构的原样保留。
  */
 export function upgradeSavedGame(
-  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques'> & { inventory?: LegacyItem[]; buffs?: Buffs; techniques?: Technique[] },
+  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck'> & { inventory?: LegacyItem[]; buffs?: Buffs; techniques?: Technique[]; luck?: number },
 ): GameState {
   const inventory = (Array.isArray(game.inventory) ? game.inventory : []).map((item): Item => {
     const category: ItemCategory = item.category ?? (item.kind === '丹药' ? 'consumable' : 'artifact')
@@ -99,6 +102,7 @@ export function upgradeSavedGame(
     inventory,
     buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 },
     techniques: Array.isArray(game.techniques) ? game.techniques : [],
+    luck: typeof game.luck === 'number' && Number.isFinite(game.luck) ? Math.min(LUCK.max, Math.max(LUCK.min, game.luck)) : LUCK.neutral,
   }
   // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
   const map = validMap(game.map, game.seed)
@@ -108,6 +112,9 @@ export function upgradeSavedGame(
 }
 
 export function newGame(seed: string): GameState {
+  // 初始运：从种子单独派生一个随机数，在 LUCK.startRange 里掷出（不动 rng，其余随机序列不变）
+  const [lv] = nextRandom(hashSeed(`${seed}|luck`))
+  const [lo, hi] = LUCK.startRange
   return {
     version: 1,
     seed,
@@ -117,6 +124,7 @@ export function newGame(seed: string): GameState {
     inventory: [],
     buffs: { breakthroughBonus: 0, healCharges: 0 },
     techniques: [],
+    luck: Math.round(lo + lv * (hi - lo)),
     status: 'alive',
   }
 }

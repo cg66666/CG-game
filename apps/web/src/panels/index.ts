@@ -9,13 +9,15 @@ export interface PanelDef {
   id: string
   /** 面板标题（中文） */
   title: string
+  /** 手机底部标签用的短名；不写就用 title */
+  shortTitle?: string
   slot: 'left' | 'right'
   component: ComponentType
 }
 
 // 面板注册入口：模块定义好后，把它的界面面板加到这里。
 export const panels: PanelDef[] = [
-  { id: 'realm', title: '境界', slot: 'left', component: RealmPanel },
+  { id: 'realm', title: '境界 · 属性', shortTitle: '境界', slot: 'left', component: RealmPanel },
   { id: 'techniques', title: '功法', slot: 'left', component: TechniquePanel },
   { id: 'map', title: '地图', slot: 'right', component: MapPanel },
   { id: 'inventory', title: '行囊', slot: 'right', component: InventoryPanel },

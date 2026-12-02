@@ -318,7 +318,7 @@ async function runBattle(
 }
 
 /**
- * 开始一场战斗：外出历练（在当前所在地主动寻找战斗）或游历事件（传入预先定好的 plan）。
+ * 开始一场战斗：游历事件（传入预先定好的 plan）；不传 plan 时在当前所在地现掷一场（目前界面里没有这个入口）。
  * 已在战斗中、事件待选择中、生成地图中、已坐化、设置不可用时不开打。
  */
 export async function startBattle(options: StartBattleOptions = {}): Promise<void> {
@@ -329,13 +329,13 @@ export async function startBattle(options: StartBattleOptions = {}): Promise<voi
   try {
     prompts = loadCombatPrompts()
   } catch (e) {
-    st.appendEntry('system', `无法外出历练：${errorMessage(e)}`)
+    st.appendEntry('system', `无法开战：${errorMessage(e)}`)
     return
   }
   for (const tier of new Set(Object.values(prompts).map((p) => p.tier))) {
     const notReady = checkReady(tier)
     if (notReady) {
-      st.appendEntry('system', `无法外出历练：${notReady}。请先到设置页（#/settings）完成 LLM 配置。`)
+      st.appendEntry('system', `无法开战：${notReady}。请先到设置页（#/settings）完成 LLM 配置。`)
       return
     }
   }

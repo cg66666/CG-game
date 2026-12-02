@@ -18,7 +18,7 @@ import {
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 7
+export const SAVE_VERSION = 8
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -114,6 +114,8 @@ interface GameStore {
   combat: CombatUi | null
   /** 正在生成地图；null 表示没有（不存档） */
   mapProgress: MapProgress | null
+  /** 游历正在处理小事件（流式写经历），不存档 */
+  wanderBusy: boolean
   /** 地点 / 乡野详细描述的懒加载进度，不阻塞游戏 */
   mapDetail: MapDetailState
   /** 游历途中遇到的、等玩家选择参不参加的事件（不存档，刷新页面等于绕道而行） */
@@ -137,7 +139,11 @@ interface GameStore {
 
   // ---- 战斗流程用（见 combat/flow.ts） ----
   /** 追加一条叙事条目 */
-  appendEntry: (kind: NarrativeEntry['kind'], text: string) => void
+  appendEntry: (kind: NarrativeEntry['kind'], text: string) => string
+  /** 按 id 更新一条叙事条目的文字（流式叙事边生成边更新；比 updateLastEntry 稳，中途追加了别的条目也不会写错） */
+  updateEntry: (id: string, text: string) => void
+  /** 游历正在处理小事件（流式写经历）：这期间不能再游历或前往 */
+  setWanderBusy: (busy: boolean) => void
   /** 更新最后一条叙事条目的文字（流式叙事边生成边更新） */
   updateLastEntry: (text: string) => void
   /** 只更新游戏状态（如战斗开始时写回随机数状态） */
@@ -178,6 +184,7 @@ export const useGameStore = create<GameStore>()(
         combat: null,
         mapProgress: null,
         mapDetail: emptyMapDetail(),
+        wanderBusy: false,
         pendingEvent: null,
         // 战斗期间所有会改变游戏状态的操作都不响应
         meditate: (years) => {
@@ -204,9 +211,15 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: emptyMapDetail() })
+          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: emptyMapDetail(), wanderBusy: false })
         },
-        appendEntry: (kind, text) => set((s) => ({ entries: [...s.entries, entry(kind, text)].slice(-MAX_ENTRIES) })),
+        appendEntry: (kind, text) => {
+          const e = entry(kind, text)
+          set((s) => ({ entries: [...s.entries, e].slice(-MAX_ENTRIES) }))
+          return e.id
+        },
+        updateEntry: (id, text) => set((s) => ({ entries: s.entries.map((e) => (e.id === id ? { ...e, text } : e)) })),
+        setWanderBusy: (wanderBusy) => set({ wanderBusy }),
         updateLastEntry: (text) =>
           set((s) => {
             const last = s.entries[s.entries.length - 1]
@@ -226,7 +239,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

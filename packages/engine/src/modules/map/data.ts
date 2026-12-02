@@ -112,7 +112,21 @@ export const MAP_GEN = { concurrency: 4 }
 /** 详细描述（懒加载）失败后的自动重试【草稿】：距上次失败超过 retryAfterMs 才重试，失败满 maxFailures 次停下，等玩家手动重试 */
 export const MAP_DETAIL_RETRY = { retryAfterMs: 15_000, maxFailures: 3 }
 
-/** 游历事件【草稿】 */
+/**
+ * 游历（在某片最低一级区域里一直走，直到遇上第一件事为止）的数值【草稿】：
+ * 每年遇事的概率 eventChancePerYear；一次游历最多 maxYears 年，都没遇事就以「游历多年，未遇奇事」结束。
+ * 事件类型和可避免的比例沿用 TRAVEL_EVENTS。
+ */
+export const WANDER = { eventChancePerYear: 0.4, maxYears: 10 }
+
+/**
+ * 游历事件【草稿】
+ *
+ * 事件类型的概率、能不能避开、预兆文字都在事件表里（modules/events/data.ts 的 EVENT_TABLE）：
+ * 战斗、交友、寻宝、探险、交易、委托、奇遇、宗门、悟道、天灾。现在只有战斗有实际内容，其余都是占位模块，触发后暂无内容
+ * （只显示预兆文字，选了「前去一探」只追加一句占位结果，不花时间、不给奖励）；作者定义某个模块后再接入。
+ * 这里只放：每次移动发生事件的概率、战斗「可避免」按 roll 时的不可避免比例，以及战斗事件的风险与收益推测档位。
+ */
 export const TRAVEL_EVENTS = {
   /**
    * 路程：每走「一格」花的年数，按大境界序号查表（修为高了移动也快，所以几乎不随境界变化）。取 maxOrder 不小于主角大境界序号的第一档。
@@ -127,12 +141,7 @@ export const TRAVEL_EVENTS = {
   meditationRatio: 0.5,
   /** 每次移动发生事件的概率 */
   eventChance: 0.6,
-  /**
-   * 事件类型权重。其余三种的模块还没有，权重先写 0。
-   * TODO：交易（trade）、交友（social）、奇遇（encounter）模块做好后接入，并在 rollTravelEvent 里加对应分支。
-   */
-  typeWeights: { combat: 1, trade: 0, social: 0, encounter: 0 },
-  /** 事件不可避免的概率 */
+  /** 事件不可避免的概率（只用于事件表里 avoidable 为 'roll' 的类型，目前是战斗） */
   unavoidableChance: 0.2,
   /** 推测偏差一档的概率 */
   estimateErrorChance: 0.25,

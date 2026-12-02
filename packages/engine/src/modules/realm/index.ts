@@ -5,6 +5,7 @@ import { REALM_NUMBERS, VERGE_RATIO, type RealmNumbers } from './numbers'
 
 export * from './data'
 export * from './numbers'
+export * from './attributes'
 
 /** 某个角色当前所处的境界位置（主角、NPC 通用） */
 export const realmStateSchema = z.object({
@@ -231,8 +232,8 @@ export function realmSystemText(): string {
 
 export const realmModule = defineModule<RealmState>({
   id: 'realm',
-  name: '境界',
-  description: '作者写死的十六大境界，以及主角当前所处的境界',
+  name: '境界与属性',
+  description: '作者写死的十六大境界，主角当前所处的境界，以及和境界挂钩的人物属性（攻击、防御、身法、神识、运）与战力',
   schema: realmStateSchema,
   async init(_ctx) {
     return { realmId: 'lianti', stage: 0, cultivation: 0 }

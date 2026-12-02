@@ -12,13 +12,14 @@ import {
   locationLabel,
   scaleName,
   travelEstimate,
+  wanderEstimate,
   type DetailFailure,
   type GeoCell,
   type GeoMap,
   type GeoRegion,
 } from '@cg-game/engine'
 import { useGameStore, type MapDetailState } from '../game/store'
-import { canTravelNow, retryDetail, runMapTasks, travel } from '../map/flow'
+import { canTravelNow, retryDetail, runMapTasks, travel, wanderIn } from '../map/flow'
 import { fitView, pickAt, terrainFill, toPoints, viewOf, type View } from '../map/layout'
 
 const BTN =
@@ -129,6 +130,23 @@ function TravelInfo({ cellId }: { cellId: string }) {
       路程约 {info.years.toLocaleString('zh-CN')} 年 ·{' '}
       {noExp ? '游历无保底修为' : info.exp > 0 ? `保底修为约 +${Math.round(info.exp).toLocaleString('zh-CN')}` : '修为已至临破，无保底'}
     </span>
+  )
+}
+
+/** 在某片乡野游历的按钮和预计：就在此地，或要先赶路几年 */
+function WanderAction({ regionId, label, canGo, busyText }: { regionId: string; label: string; canGo: boolean; busyText: string | null }) {
+  const game = useGameStore((s) => s.game)
+  const est = wanderEstimate(game, regionId)
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={BTN} disabled={!canGo} onClick={() => void wanderIn(regionId)}>
+        {label}
+      </button>
+      <span className="text-xs leading-relaxed text-ink-soft" data-testid="wander-info">
+        {est.local ? '就在此地' : `路程约 ${est.years.toLocaleString('zh-CN')} 年`}
+      </span>
+      {!canGo && busyText && <span className="w-full text-xs text-ink-soft">{busyText}</span>}
+    </div>
   )
 }
 
@@ -567,8 +585,13 @@ export function MapPanel() {
                 {!canGo && busyText && <span className="w-full text-xs text-ink-soft">{busyText}</span>}
               </div>
             )
+          ) : selected.child && selected.child.level === geo.lowestLevel ? (
+            <WanderAction regionId={selected.child.id} label="在此游历" canGo={canGo} busyText={busyText} />
           ) : (
             <p className="m-0 text-xs text-ink-soft">这是{scaleName(selected.region.level - 1)}级的地方，只能远观；放大后点里面的地点前往。</p>
+          )}
+          {selectedIsLeaf && (
+            <WanderAction regionId={selected.region.id} label={`在此地所在的${scaleName(selected.region.level)}游历`} canGo={canGo} busyText={null} />
           )}
         </section>
       )}

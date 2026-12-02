@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import {
+  WANDER,
   PHASE_LABELS,
   REALM_NUMBERS,
-  ATTR_KEYS,
-  ATTR_LABELS,
+  ATTRIBUTES,
+  attributeSourceText,
   breakthroughChance,
   combatPower,
   formatRealm,
@@ -11,9 +12,10 @@ import {
   realmPhase,
   requiredCultivation,
   vergeLine,
+  type AttributeEntry,
   type RealmPhase,
 } from '@cg-game/engine'
-import { startBattle } from '../combat/flow'
+import { canTravelNow, localRegionId, wanderIn } from '../map/flow'
 import { ageLifespanText, formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 
@@ -28,12 +30,56 @@ const BTN =
 
 const MEDITATE_OPTIONS = [1, 10, 100]
 
+/** 不计入战力的属性名（来自统一属性表），如「运」 */
+const notInPower = ATTRIBUTES.filter((a) => !a.inPower)
+  .map((a) => a.name)
+  .join('、')
+
+/** 一项属性：显示总值和加成部分，点开（或悬停）看来源明细，如「境界 100 · 实物 +15 · 功法 +15」 */
+function AttributeRow({ entry }: { entry: AttributeEntry }) {
+  const [open, setOpen] = useState(false)
+  const detailId = `attr-detail-${entry.id}`
+  const sources = attributeSourceText(entry)
+  return (
+    <div className="border-b border-line/60 last:border-0" data-attr={entry.id}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailId}
+        title={`${entry.name}：${sources}`}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-9 w-full items-center justify-between gap-2 text-left text-xs text-ink-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-gold"
+      >
+        <span className="flex items-center gap-1.5">
+          <span aria-hidden className="w-3 text-center">
+            {open ? '▾' : '▸'}
+          </span>
+          {entry.name}
+          {!entry.inPower && <span className="rounded-sm border border-line px-1 text-[10px] leading-4">不计战力</span>}
+        </span>
+        <span className="text-ink" data-testid={`attr-${entry.id}`}>
+          {formatNumber(entry.total)}
+          {entry.bonus > 0 && <span className="text-gold">（+{formatNumber(Math.round(entry.bonus))}）</span>}
+        </span>
+      </button>
+      {open && (
+        <div id={detailId} className="pb-2 pl-4 text-xs leading-relaxed text-ink-soft">
+          <div data-testid="attr-sources">{sources}</div>
+          <div>{entry.desc}</div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function RealmPanel() {
   const game = useGameStore((s) => s.game)
   const meditate = useGameStore((s) => s.meditate)
   const breakthrough = useGameStore((s) => s.breakthrough)
   const gainExp = useGameStore((s) => s.gainExp)
   const inCombat = useGameStore((s) => s.combat !== null)
+  const canWander = useGameStore(canTravelNow)
+  const regionId = localRegionId(game)
   const [expText, setExpText] = useState('100')
 
   const { realm } = game
@@ -103,20 +149,15 @@ export function RealmPanel() {
         <dd className="m-0 text-ink">第 {formatNumber(game.time.year)} 年</dd>
       </dl>
 
-      <section aria-label="属性" className="flex flex-col gap-2">
-        <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-soft" data-testid="attributes">
-          {ATTR_KEYS.map((k) => (
-            <div key={k} className="flex items-baseline justify-between gap-2">
-              <dt>{ATTR_LABELS[k]}</dt>
-              <dd className="m-0 text-ink" data-attr={k}>
-                {formatNumber(attrs.total[k])}
-                {attrs.bonus[k] > 0 && <span className="text-gold">（+{formatNumber(Math.round(attrs.bonus[k]))}）</span>}
-              </dd>
-            </div>
+      <section aria-label="属性" className="flex flex-col gap-1" data-testid="attributes">
+        <div className="flex flex-col">
+          {attrs.entries.map((e) => (
+            <AttributeRow key={e.id} entry={e} />
           ))}
-        </dl>
+        </div>
         <div className="text-xs text-ink-soft">
           战力 <span className="text-ink" data-testid="combat-power">{formatNumber(combatPower(attrs.total))}</span>
+          <span className="ml-1">（{notInPower}不计入战力）</span>
         </div>
       </section>
 
@@ -136,13 +177,21 @@ export function RealmPanel() {
         )}
       </section>
 
-      <section aria-label="历练" className="flex flex-col gap-2">
+      <section aria-label="游历" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={BTN} disabled={dead || inCombat} onClick={() => void startBattle()}>
-            {inCombat ? '历练中……' : '外出历练'}
+          <button
+            type="button"
+            className={BTN}
+            disabled={dead || !canWander || !regionId}
+            onClick={() => regionId && void wanderIn(regionId)}
+          >
+            {inCombat ? '游历中……' : '游历本地'}
           </button>
-          <span className="text-xs text-ink-soft">遭遇敌人，花 1 年；胜得修为，败则负伤</span>
+          <span className="text-xs text-ink-soft">
+            每年约 {Math.round(WANDER.eventChancePerYear * 100)}% 遇事，遇事即止，至多 {WANDER.maxYears} 年；除战斗外的事件暂为占位
+          </span>
         </div>
+        <p className="m-0 text-xs text-ink-soft">途中或有小机缘（消耗运）</p>
         {game.buffs.healCharges > 0 && (
           <p className="m-0 text-xs text-gold">疗伤 ×{game.buffs.healCharges}（下次落败免养伤）</p>
         )}
