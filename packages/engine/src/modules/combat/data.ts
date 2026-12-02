@@ -21,6 +21,9 @@ export function tierOfOffset(offset: number): Tier {
   return offset === 1 ? 'stronger' : 'muchStronger'
 }
 
+/** 评级的名字 */
+export const RATING_LABELS: Record<number, string> = { 4: '上策', 3: '中策', 2: '下策', 1: '败招' }
+
 export const COMBAT = {
   /** 一场里插入 0 / 1 / 2 次抉择的概率 */
   choiceCountWeights: [0.3, 0.5, 0.2],
@@ -40,10 +43,10 @@ export const COMBAT = {
     { offset: 3, weight: 0.05 },
   ],
   /**
-   * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 选对次数 × correctBonus − 选错次数 × wrongPenalty + combatWin 实物加成, minWinChance, 0.95)
+   * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 各次抉择的评级加成之和 + combatWin 加成, minWinChance, 0.95)。
+   * 评级：4 上策、3 中策、2 下策、1 败招。
    */
-  correctBonus: 0.15,
-  wrongPenalty: 0.25,
+  ratingBonus: { 4: 0.15, 3: 0.05, 2: -0.1, 1: -0.25 } as Record<number, number>,
   minWinChance: 0.05,
   /** 抉择全对且敌人战力高于主角：这个概率胜利，否则成功逃遁；敌人战力不高于主角时一定胜利 */
   strongerAllCorrectWinChance: 0.5,

@@ -17,7 +17,7 @@ import {
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 6
+export const SAVE_VERSION = 7
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -92,6 +92,12 @@ export interface MapProgress {
   total: number
 }
 
+/** 详细描述的懒加载状态（只在内存里）：正在打听的、打听失败的（键见引擎的 detailKey） */
+export interface MapDetailState {
+  pending: string[]
+  failed: string[]
+}
+
 interface GameStore {
   game: GameState
   entries: NarrativeEntry[]
@@ -99,6 +105,8 @@ interface GameStore {
   combat: CombatUi | null
   /** 正在生成地图；null 表示没有（不存档） */
   mapProgress: MapProgress | null
+  /** 地点 / 乡野详细描述的懒加载进度，不阻塞游戏 */
+  mapDetail: MapDetailState
   /** 游历途中遇到的、等玩家选择参不参加的事件（不存档，刷新页面等于绕道而行） */
   pendingEvent: TravelEvent | null
   /** 打坐若干年 */
@@ -131,6 +139,8 @@ interface GameStore {
   setCombat: (combat: CombatUi | null) => void
   /** 设置地图生成进度 */
   setMapProgress: (p: MapProgress | null) => void
+  /** 更新详细描述的懒加载状态 */
+  patchMapDetail: (fn: (d: MapDetailState) => MapDetailState) => void
   /** 设置待选择的游历事件 */
   setPendingEvent: (e: TravelEvent | null) => void
   /** 玩家选了抉择的第几项 */
@@ -158,6 +168,7 @@ export const useGameStore = create<GameStore>()(
         ...freshState(),
         combat: null,
         mapProgress: null,
+        mapDetail: { pending: [], failed: [] },
         pendingEvent: null,
         // 战斗期间所有会改变游戏状态的操作都不响应
         meditate: (years) => {
@@ -184,7 +195,7 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null })
+          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: { pending: [], failed: [] } })
         },
         appendEntry: (kind, text) => set((s) => ({ entries: [...s.entries, entry(kind, text)].slice(-MAX_ENTRIES) })),
         updateLastEntry: (text) =>
@@ -196,6 +207,7 @@ export const useGameStore = create<GameStore>()(
         commitResult: (r) => set((s) => ({ game: r.game, entries: [...s.entries, ...toEntries(r.events)].slice(-MAX_ENTRIES) })),
         setCombat: (combat) => set({ combat }),
         setMapProgress: (mapProgress) => set({ mapProgress }),
+        patchMapDetail: (fn) => set((s) => ({ mapDetail: fn(s.mapDetail) })),
         setPendingEvent: (pendingEvent) => set({ pendingEvent }),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
       }
@@ -205,7 +217,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

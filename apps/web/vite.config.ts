@@ -61,7 +61,8 @@ export default defineConfig(({ mode }) => {
   const proxy = createLlmProxy(env)
   return {
     plugins: [react(), tailwindcss(), ...(proxy ? [] : [llmNotConfiguredPlugin()])],
-    server: { proxy },
-    preview: { proxy },
+    // 固定 5391 端口：5173–5175 被作者的其他项目占用，端口被占时直接报错，不自动漂移
+    server: { proxy, port: 5391, strictPort: true },
+    preview: { proxy, port: 5391, strictPort: true },
   }
 })

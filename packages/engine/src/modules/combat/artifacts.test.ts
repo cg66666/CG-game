@@ -121,7 +121,7 @@ describe('战利品的类别与效果', () => {
 describe('战斗实物：combatWin', () => {
   const g = newGame('win') // 主角战力 100
   const base = winChanceByPower(1) // 战力相当时约 0.636
-  const rate = (p: BattlePlan, answers: boolean[], triggered: Item[]) => {
+  const rate = (p: BattlePlan, answers: number[], triggered: Item[]) => {
     let state = g
     let wins = 0
     const n = 6000
@@ -144,16 +144,16 @@ describe('战斗实物：combatWin', () => {
 
   it('有选错：加成算进公式，仍受 [0.05, 0.95] 约束', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
-    expect(rate(p, [true, false], [])).toBeCloseTo(base - 0.1, 1)
-    expect(rate(p, [true, false], [art('combatWin')])).toBeCloseTo(base + 0.05, 1)
+    expect(rate(p, [4, 1], [])).toBeCloseTo(base - 0.1, 1)
+    expect(rate(p, [4, 1], [art('combatWin')])).toBeCloseTo(base + 0.05, 1)
     const many = Array.from({ length: 10 }, (_, i) => art('combatWin', { id: `m${i}` }))
-    expect(rate(p, [true, false], many)).toBeCloseTo(0.95, 1)
+    expect(rate(p, [4, 1], many)).toBeCloseTo(0.95, 1)
   })
 
   it('对手战力更高且全对：胜利概率 0.5 + 0.15；不会落败', () => {
     const p = plan({ enemyPower: 400, offset: 2, tier: 'muchStronger', choices: [timedChoice] })
-    expect(rate(p, [true], [art('combatWin')])).toBeCloseTo(0.65, 1)
-    for (let i = 0; i < 200; i++) expect(resolveBattle(p, [true], g, [art('combatWin')]).outcome).not.toBe('defeat')
+    expect(rate(p, [4], [art('combatWin')])).toBeCloseTo(0.65, 1)
+    for (let i = 0; i < 200; i++) expect(resolveBattle(p, [4], g, [art('combatWin')]).outcome).not.toBe('defeat')
   })
 
   it('其他效果的实物不影响胜率', () => {

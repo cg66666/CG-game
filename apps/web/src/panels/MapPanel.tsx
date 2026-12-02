@@ -1,34 +1,121 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { REALM_NUMBERS, currentLocation, locationLabel, scaleName, travelEstimate, type MapCell } from '@cg-game/engine'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import {
+  REALM_NUMBERS,
+  cellKnowledge,
+  cellPathText,
+  currentLocation,
+  geoMapOf,
+  boundsOf,
+  hasUnnamedRegion,
+  locationChain,
+  locationLabel,
+  scaleName,
+  travelEstimate,
+  type GeoCell,
+  type GeoMap,
+  type GeoRegion,
+} from '@cg-game/engine'
 import { useGameStore } from '../game/store'
-import { canTravelNow, hasUnnamedRegion, runMapTasks, travel } from '../map/flow'
-import { placeRegions, squareOf, terrainFill, toPoints, type PlacedRegion } from '../map/layout'
-
-interface View {
-  cx: number
-  cy: number
-  size: number
-}
+import { canTravelNow, retryDetail, runMapTasks, travel } from '../map/flow'
+import { fitView, pickAt, terrainFill, toPoints, viewOf, type View } from '../map/layout'
 
 const BTN =
   'min-h-11 rounded-sm border border-gold/60 px-3 font-serif-cn text-sm tracking-widest text-ink hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
 
-/** 各级的格子描边（rank 0 是最小一级）和区域外框描边：粗细、颜色逐级区分 */
+/** 各级格子的描边（rank 0 是最低一级，最细、最淡；越往上越粗越深）：粗细、颜色逐级区分 */
 const CELL_STROKE = [
-  { color: 'var(--ink-soft)', width: 1, opacity: 0.85 },
-  { color: 'var(--ink-soft)', width: 1.6, opacity: 0.8 },
-  { color: 'var(--ink)', width: 2.4, opacity: 0.55 },
+  { color: 'var(--ink-soft)', width: 0.8, opacity: 0.4 },
+  { color: 'var(--gold)', width: 1.5, opacity: 0.8 },
+  { color: 'var(--ink)', width: 2.4, opacity: 0.6 },
 ]
-const OUTLINE_STROKE = [
-  { color: 'var(--gold)', width: 2.2 },
-  { color: 'var(--gold)', width: 3 },
-]
-const LABEL_PX = 34 // 格子名字在 [0, 1000]² 局部坐标里的字号
-const MIN_LABEL_SCREEN_PX = 8 // 屏幕上小于这个字号就不画名字，免得糊成一团
-const PAD = 1.12 // 缩放到一个区域时四周留白
+const LABEL_FONT_PX = 11 // 地名的屏幕字号：固定，不随缩放变化
+const LABEL_RANK_MIN_PX = 46 // 一级格子的平均边长在屏幕上不小于这个值，才在这一级写地名
+const CLICK_RANK_MIN_PX = 14 // 点击选中这一级格子，要求它在屏幕上不小于这个边长，否则退到更粗的一级
+const ROOT_SIZE = 1000 // 最高一级区域是 [0, 1000]²，视图不会超出它
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const reducedMotion = () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const homeView = (region: GeoRegion): View => viewOf(region)
+
+/** 当前缩放下哪一级的格子最合适：平均边长在屏幕上不小于 minPx 的最低一级；都不够就取最高一级 */
+function rankFor(geo: GeoMap, size: number, px: number, minPx: number): number {
+  const r = geo.cellSizeByRank.findIndex((c) => (c * px) / size >= minPx)
+  return r < 0 ? geo.cellSizeByRank.length - 1 : r
+}
+
+/**
+ * 静态几何层：整棵树的所有格子（约 400 个多边形），全部用全局坐标直接画，没有裁剪也没有嵌套变换，只依赖地图本身（memo）。
+ * 最低一级的格子铺底色（正好拼满 [0, 1000]²），再按级别由低到高叠各级的描边：越高越粗，最高一级最后画、压在最上面。
+ */
+const MapLayers = memo(function MapLayers({ geo }: { geo: GeoMap }) {
+  const ranks = geo.cellSizeByRank.length
+  return (
+    <>
+      {Array.from({ length: ranks }, (_, rank) => {
+        const stroke = CELL_STROKE[Math.min(rank, CELL_STROKE.length - 1)]!
+        const cells = geo.regions.filter((r) => r.rank === rank).flatMap((r) => r.cells)
+        return (
+          <g key={rank} data-rank={rank} pointerEvents="none">
+            {cells.map((c) => (
+              <polygon
+                key={c.id}
+                data-cell={c.id}
+                data-terrain={rank === 0 ? c.terrain : undefined}
+                points={toPoints(c.polygon)}
+                fill={rank === 0 ? terrainFill(c.terrain) : 'none'}
+                fillOpacity={rank === 0 ? 0.5 : undefined}
+                stroke={stroke.color}
+                strokeOpacity={stroke.opacity}
+                strokeWidth={stroke.width}
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          </g>
+        )
+      })}
+    </>
+  )
+})
+
+/** 名字层：只给当前缩放对应的那一级格子写名字，字号是固定的屏幕大小；格子太小放不下的不写，所以不会互相压住 */
+function Labels({ geo, view, px }: { geo: GeoMap; view: View; px: number }) {
+  const rank = rankFor(geo, view.size, px, LABEL_RANK_MIN_PX)
+  const unit = view.size / px // 一个屏幕像素 = 多少全局坐标单位
+  const font = LABEL_FONT_PX * unit
+  const half = view.size / 2
+  const out: ReactNode[] = []
+  for (const r of geo.regions) {
+    if (r.rank !== rank) continue
+    const b = r.bounds
+    if (b.x > view.cx + half || b.x + b.w < view.cx - half || b.y > view.cy + half || b.y + b.h < view.cy - half) continue
+    for (const c of r.cells) {
+      if (Math.abs(c.center[0] - view.cx) > half || Math.abs(c.center[1] - view.cy) > half) continue
+      const cb = boundsOf(c.polygon)
+      // 放得下才写：宽要容得下全部字，高要容得下一行
+      if (cb.w * 0.8 < c.name.length * font || cb.h * 0.8 < font * 1.4) continue
+      out.push(
+        <text
+          key={c.id}
+          x={c.center[0]}
+          y={c.center[1]}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize={font}
+          className="pointer-events-none font-serif-cn"
+          fill="var(--ink)"
+          stroke="var(--paper)"
+          strokeWidth={font * 0.18}
+          strokeLinejoin="round"
+          paintOrder="stroke"
+        >
+          {c.name}
+        </text>,
+      )
+    }
+  }
+  return <>{out}</>
+}
 
 /** 前往按钮旁：预计路程年数和保底修为 */
 function TravelInfo({ cellId }: { cellId: string }) {
@@ -37,9 +124,80 @@ function TravelInfo({ cellId }: { cellId: string }) {
   const noExp = (REALM_NUMBERS[game.realm.realmId]?.meditationPerYear ?? 0) === 0
   return (
     <span className="text-xs leading-relaxed text-ink-soft" data-testid="travel-info">
-      路程约 {info.years.toLocaleString('zh-CN')} 年（{info.hops} 格）·{' '}
+      路程约 {info.years.toLocaleString('zh-CN')} 年 ·{' '}
       {noExp ? '游历无保底修为' : info.exp > 0 ? `保底修为约 +${Math.round(info.exp).toLocaleString('zh-CN')}` : '修为已至临破，无保底'}
     </span>
+  )
+}
+
+/**
+ * 信息卡里的描述：没去过的地方只写「尚未踏足，不知详情」（特点也不透露）；
+ * 去过的地方显示描述；详细描述还没生成时显示「正在打听……」，失败了给重试按钮。
+ */
+function CellDescription({ know, pending, failed }: { know: ReturnType<typeof cellKnowledge>; pending: boolean; failed: boolean }) {
+  const CLS = 'm-0 text-xs leading-relaxed text-ink-soft'
+  if (!know.known) return <p className={CLS}>尚未踏足，不知详情。</p>
+  if (know.text) return <p className={CLS}>{know.text}</p>
+  if (know.slot === 'description' || !know.detailKey) return <p className={CLS}>尚无描述。</p>
+  if (failed && !pending) {
+    return (
+      <p className={CLS}>
+        打听未果。{' '}
+        <button
+          type="button"
+          onClick={() => retryDetail(know.detailKey!)}
+          className="text-cinnabar underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-gold"
+        >
+          重试
+        </button>
+      </p>
+    )
+  }
+  return (
+    <p className={CLS} role="status">
+      正在打听……
+    </p>
+  )
+}
+
+const CHIP = (active: boolean) =>
+  `min-h-9 rounded-sm border px-2 text-xs tracking-wider focus-visible:outline-2 focus-visible:outline-gold ${
+    active ? 'border-cinnabar text-cinnabar' : 'border-line text-ink-soft hover:bg-line/50'
+  }`
+
+/** 地点列表里的一个区域：点开才渲染下级，三四百个地点不会一次全部平铺 */
+function RegionNode({ region, lowest, currentId, onPick, depth }: { region: GeoRegion; lowest: number; currentId: string; onPick: (c: GeoCell) => void; depth: number }) {
+  const [open, setOpen] = useState(false)
+  const isLeafRegion = region.level === lowest
+  return (
+    <div className="flex flex-col gap-1" style={{ marginLeft: depth > 0 ? 10 : 0 }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-9 items-center gap-1.5 text-left text-xs tracking-wider text-ink-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-gold"
+      >
+        <span aria-hidden className="w-3 text-center">
+          {open ? '▾' : '▸'}
+        </span>
+        <span className="font-serif-cn text-ink">{region.name}</span>
+        <span>
+          （{scaleName(region.level)} · {region.cells.length}）
+        </span>
+      </button>
+      {open &&
+        (isLeafRegion ? (
+          <div className="flex flex-wrap gap-1.5 pl-4">
+            {region.cells.map((c) => (
+              <button key={c.id} type="button" data-testid="cell-chip" onClick={() => onPick(c)} className={CHIP(c.id === currentId)}>
+                {c.name}
+              </button>
+            ))}
+          </div>
+        ) : (
+          region.cells.map((c) => c.child && <RegionNode key={c.id} region={c.child} lowest={lowest} currentId={currentId} onPick={onPick} depth={depth + 1} />)
+        ))}
+    </div>
   )
 }
 
@@ -49,22 +207,18 @@ export function MapPanel() {
   const busyText = useGameStore((s) =>
     s.combat ? '战斗中，不能前往' : s.pendingEvent ? '眼前有事待决，不能前往' : s.mapProgress ? '正在生成地图，不能前往' : null,
   )
-  const map = game.map
+  const mapDetail = useGameStore((s) => s.mapDetail)
+  const root = game.map?.root
+  const geo = useMemo(() => geoMapOf(game), [root, game.seed]) // eslint-disable-line react-hooks/exhaustive-deps
+  const here = currentLocation(game)
+  const chain = locationChain(game) // 从最低一级到最高一级
+  const homeKey = geo ? `${geo.root.id}|${geo.lowestLevel}` : ''
 
-  const placed = useMemo(() => (map ? placeRegions(map) : []), [map])
-  const lowest = placed[placed.length - 1]
-  const sig = placed.map((p) => p.region.id).join('|')
-
-  const homeView = useCallback((p: PlacedRegion | undefined): View => {
-    if (!p) return { cx: 500, cy: 500, size: 1100 }
-    const sq = squareOf(p)
-    return { cx: sq.cx, cy: sq.cy, size: sq.size * PAD }
-  }, [])
-
-  const [view, setView] = useState<View>(() => homeView(lowest))
+  const [view, setView] = useState<View>(() => (chain[0] ? homeView(chain[0].region) : { cx: 500, cy: 500, size: ROOT_SIZE }))
   const viewRef = useRef(view)
   viewRef.current = view
-  const [selected, setSelected] = useState<{ regionId: string; cellId: string } | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
   const [px, setPx] = useState(280)
   const svgRef = useRef<SVGSVGElement>(null)
   const tween = useRef<number | null>(null)
@@ -89,20 +243,39 @@ export function MapPanel() {
       const t = Math.min(1, (now - t0) / dur)
       const e = 1 - Math.pow(1 - t, 3)
       // 边长按对数插值，缩放手感均匀
-      const size = from.size * Math.pow(to.size / from.size, e)
-      setView({ cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, size })
+      setView(fitView({ cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, size: from.size * Math.pow(to.size / from.size, e) }))
       tween.current = t < 1 ? requestAnimationFrame(step) : null
     }
     tween.current = requestAnimationFrame(step)
   }, [])
 
+  // 当前缩放对应哪一级（0 = 本地）：最近的那一级
+  const zoomRank = chain.length
+    ? chain.reduce((best, c, i) => (Math.abs(Math.log(view.size / homeView(c.region).size)) < Math.abs(Math.log(view.size / homeView(chain[best]!.region).size)) ? i : best), 0)
+    : 0
+  const zoomRankRef = useRef(zoomRank)
+  zoomRankRef.current = zoomRank
+
   // 地图结构变了（开局、突破、回档）：回到本地视图，清掉选中
   useEffect(() => {
     stopTween()
-    setView(homeView(lowest))
-    setSelected(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig])
+    const c = locationChain(useGameStore.getState().game)[0]
+    if (c) setView(homeView(c.region))
+    setSelectedId(null)
+  }, [homeKey])
+
+  // 到了新地点：保持当前缩放的那一级，对准主角现在所在的位置
+  const locationId = game.map?.locationCellId
+  const firstLoc = useRef(true)
+  useEffect(() => {
+    if (firstLoc.current) {
+      firstLoc.current = false
+      return
+    }
+    const c = locationChain(useGameStore.getState().game)
+    const target = c[Math.min(zoomRankRef.current, c.length - 1)]
+    if (target) animateTo(homeView(target.region))
+  }, [locationId, animateTo])
 
   // 量一下 svg 的像素宽度，用来决定名字字号够不够大、位置点画多大
   useEffect(() => {
@@ -112,10 +285,11 @@ export function MapPanel() {
     ro.observe(el)
     setPx(el.getBoundingClientRect().width || 280)
     return () => ro.disconnect()
-  }, [map === undefined])
+  }, [geo === null])
 
-  const maxSize = 1100
-  const minSize = Math.max(24, lowest ? squareOf(lowest).size * 0.35 : 24)
+  const maxSize = ROOT_SIZE
+  const lowestSize = chain[0] ? homeView(chain[0].region).size : ROOT_SIZE
+  const minSize = Math.max(12, lowestSize * 0.3)
 
   /** 以屏幕上的点 (clientX, clientY) 为不动点缩放到 newSize */
   const zoomAt = (clientX: number, clientY: number, newSize: number) => {
@@ -128,7 +302,7 @@ export function MapPanel() {
     const w = (clientY - rect.top) / rect.height
     const x = v.cx - v.size / 2 + u * v.size
     const y = v.cy - v.size / 2 + w * v.size
-    setView({ cx: x - u * size + size / 2, cy: y - w * size + size / 2, size })
+    setView(fitView({ cx: x - u * size + size / 2, cy: y - w * size + size / 2, size }))
   }
 
   // 滚轮缩放：要阻止页面跟着滚动，必须用非被动监听
@@ -143,7 +317,7 @@ export function MapPanel() {
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map === undefined, minSize])
+  }, [geo === null, minSize])
 
   // 拖拽平移 + 双指缩放
   const pointers = useRef(new Map<number, { x: number; y: number }>())
@@ -181,124 +355,49 @@ export function MapPanel() {
     if (gesture.current.moved > 6) {
       if (!gesture.current.suppressClick) e.currentTarget.setPointerCapture(e.pointerId)
       gesture.current.suppressClick = true
-      setView({ ...v, cx: v.cx - dx * unit, cy: v.cy - dy * unit })
+      setView(fitView({ ...v, cx: v.cx - dx * unit, cy: v.cy - dy * unit }))
     }
   }
   const onPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     pointers.current.delete(e.pointerId)
   }
 
-  if (!map || !lowest) {
+  // 点地图：把点击位置换成全局坐标，选中当前缩放对应那一级的格子（拖拽后的那一下 click 不算）
+  const onMapClick = (e: ReactMouseEvent<SVGSVGElement>) => {
+    if (gesture.current.suppressClick || !geo) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    const v = viewRef.current
+    const x = v.cx - v.size / 2 + ((e.clientX - rect.left) / rect.width) * v.size
+    const y = v.cy - v.size / 2 + ((e.clientY - rect.top) / rect.height) * v.size
+    const cell = pickAt(geo, [x, y], rankFor(geo, v.size, rect.width, CLICK_RANK_MIN_PX))
+    if (cell) setSelectedId(cell.id)
+  }
+
+  /** 从列表里挑一个地点：选中并把视图对准它所在的最低一级区域 */
+  const pick = useCallback(
+    (c: GeoCell) => {
+      setSelectedId(c.id)
+      animateTo(homeView(c.region))
+    },
+    [animateTo],
+  )
+
+  if (!geo || !here) {
     return <p className="m-0 text-sm leading-relaxed text-ink-soft">天地尚未开辟……</p>
   }
 
-  const here = currentLocation(game)
-  const top = placed[0]!
-  const sel = selected
-    ? (() => {
-        const region = map.regions.find((r) => r.id === selected.regionId)
-        const cell = region?.cells.find((c) => c.id === selected.cellId)
-        return region && cell ? { region, cell } : null
-      })()
-    : null
+  const selected = selectedId ? (geo.cellById.get(selectedId) ?? null) : null
+  const selectedIsLeaf = selected !== null && !selected.child
+  const know = selected ? cellKnowledge(game, selected) : null
   const unnamed = hasUnnamedRegion(game)
-
-  // 缩放按钮：对应可见的三级，从小到大
-  const ascending = [...placed].reverse()
-  const activeIdx = ascending.reduce(
-    (best, p, i) => (Math.abs(Math.log(view.size / homeView(p).size)) < Math.abs(Math.log(view.size / homeView(ascending[best]!).size)) ? i : best),
-    0,
-  )
-  const labelOf = (p: PlacedRegion, i: number) => (i === 0 ? `本地·${scaleName(p.region.level)}` : scaleName(p.region.level))
-
   const unitPx = view.size / px // 一个屏幕像素 = 多少根坐标单位
-
-  const select = (regionId: string, cell: MapCell) => {
-    if (gesture.current.suppressClick) return
-    setSelected({ regionId, cellId: cell.id })
-  }
-
-  /** 递归画一级：自己的格子，里面再嵌下一级（裁成上一级格子的形状） */
-  const renderRegion = (i: number): React.ReactNode => {
-    const p = placed[i]
-    if (!p) return null
-    const { region, transform: t, rank } = p
-    const cellStroke = CELL_STROKE[Math.min(rank, CELL_STROKE.length - 1)]!
-    const outline = OUTLINE_STROKE[Math.min(rank, OUTLINE_STROKE.length - 1)]!
-    const showLabels = LABEL_PX * t.k * (px / view.size) >= MIN_LABEL_SCREEN_PX
-    const walkable = rank === 0
-    return (
-      <g key={region.id} clipPath={p.clip ? `url(#clip-${region.id})` : undefined} data-region-level={region.level}>
-        {p.clip && <polygon points={toPoints(p.clip)} fill="var(--paper)" />}
-        <g transform={`matrix(${t.k} 0 0 ${t.k} ${t.tx} ${t.ty})`}>
-          {region.cells.map((c) => {
-            const isHere = walkable && c.id === map.locationCellId
-            const isSel = selected?.regionId === region.id && selected.cellId === c.id
-            return (
-              <polygon
-                key={c.id}
-                data-cell={c.id}
-                data-terrain={c.terrain}
-                points={toPoints(c.polygon)}
-                fill={terrainFill(c.terrain)}
-                fillOpacity={0.5}
-                stroke={isSel ? 'var(--cinnabar)' : cellStroke.color}
-                strokeOpacity={isSel ? 1 : cellStroke.opacity}
-                strokeWidth={isSel ? 2.4 : isHere ? cellStroke.width + 0.8 : cellStroke.width}
-                strokeLinejoin="round"
-                vectorEffect="non-scaling-stroke"
-                className="cursor-pointer"
-                onClick={() => select(region.id, c)}
-              />
-            )
-          })}
-          {showLabels &&
-            region.cells.map((c) => (
-              <text
-                key={`t-${c.id}`}
-                x={c.center[0]}
-                y={c.center[1]}
-                textAnchor="middle"
-                dominantBaseline="central"
-                fontSize={LABEL_PX}
-                className="pointer-events-none font-serif-cn"
-                fill="var(--ink)"
-                stroke="var(--paper)"
-                strokeWidth={4}
-                strokeLinejoin="round"
-                paintOrder="stroke"
-              >
-                {c.name}
-              </text>
-            ))}
-        </g>
-        {renderRegion(i + 1)}
-        {p.clip && (
-          <polygon
-            points={toPoints(p.clip)}
-            fill="none"
-            stroke={outline.color}
-            strokeWidth={outline.width}
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-            pointerEvents="none"
-          />
-        )}
-      </g>
-    )
-  }
-
-  const heroCenter = here
-    ? (() => {
-        const [x, y] = here.cell.center
-        return [lowest.transform.k * x + lowest.transform.tx, lowest.transform.k * y + lowest.transform.ty] as const
-      })()
-    : null
+  const hero = here.cell.center
+  const labelOf = (i: number) => (i === 0 ? `本地·${scaleName(chain[i]!.region.level)}` : scaleName(chain[i]!.region.level))
 
   return (
     <div className="flex flex-col gap-3 text-sm" data-testid="map-panel">
       <div className="flex flex-col gap-1">
-        <div className="font-serif-cn text-base tracking-widest" data-testid="map-location">
+        <div className="font-serif-cn text-base leading-snug tracking-widest" data-testid="map-location">
           {locationLabel(game) ?? '位置未知'}
         </div>
         {unnamed && (
@@ -313,17 +412,17 @@ export function MapPanel() {
       </div>
 
       <div className="flex gap-1.5" role="group" aria-label="地图缩放">
-        {ascending.map((p, i) => (
+        {chain.map((c, i) => (
           <button
-            key={p.region.id}
+            key={c.region.id}
             type="button"
-            aria-pressed={i === activeIdx}
-            onClick={() => animateTo(homeView(p))}
+            aria-pressed={i === zoomRank}
+            onClick={() => animateTo(homeView(c.region))}
             className={`min-h-11 min-w-0 flex-1 truncate rounded-sm border px-1 font-serif-cn text-xs tracking-wider focus-visible:outline-2 focus-visible:outline-gold ${
-              i === activeIdx ? 'border-cinnabar text-cinnabar' : 'border-line text-ink-soft hover:bg-line/50'
+              i === zoomRank ? 'border-cinnabar text-cinnabar' : 'border-line text-ink-soft hover:bg-line/50'
             }`}
           >
-            {labelOf(p, i)}
+            {labelOf(i)}
           </button>
         ))}
       </div>
@@ -338,40 +437,65 @@ export function MapPanel() {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onClick={onMapClick}
       >
-        <defs>
-          {placed.map((p) => p.clip && (
-            <clipPath key={p.region.id} id={`clip-${p.region.id}`}>
-              <polygon points={toPoints(p.clip)} />
-            </clipPath>
-          ))}
-        </defs>
-        {renderRegion(0)}
-        {heroCenter && (
-          <g pointerEvents="none" data-testid="map-hero">
-            <circle cx={heroCenter[0]} cy={heroCenter[1]} r={9 * unitPx} fill="none" stroke="var(--cinnabar)" strokeWidth={1.5 * unitPx} opacity={0.6} />
-            <circle cx={heroCenter[0]} cy={heroCenter[1]} r={4.5 * unitPx} fill="var(--cinnabar)" stroke="var(--paper)" strokeWidth={1.2 * unitPx} />
+        <MapLayers geo={geo} />
+        <Labels geo={geo} view={view} px={px} />
+        {selected && (
+          <g pointerEvents="none">
+            {selectedIsLeaf && selected.id !== here.cell.id && (
+              <line
+                x1={hero[0]}
+                y1={hero[1]}
+                x2={selected.center[0]}
+                y2={selected.center[1]}
+                stroke="var(--cinnabar)"
+                strokeWidth={1.5}
+                strokeDasharray="5 4"
+                vectorEffect="non-scaling-stroke"
+                opacity={0.7}
+              />
+            )}
+            <polygon
+              points={toPoints(selected.polygon)}
+              fill="var(--cinnabar)"
+              fillOpacity={0.18}
+              stroke="var(--cinnabar)"
+              strokeWidth={2.4}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
           </g>
         )}
+        <g pointerEvents="none" data-testid="map-hero">
+          <circle cx={hero[0]} cy={hero[1]} r={9 * unitPx} fill="none" stroke="var(--cinnabar)" strokeWidth={1.5 * unitPx} opacity={0.6} />
+          <circle cx={hero[0]} cy={hero[1]} r={4.5 * unitPx} fill="var(--cinnabar)" stroke="var(--paper)" strokeWidth={1.2 * unitPx} />
+        </g>
       </svg>
       <p className="m-0 text-xs leading-relaxed text-ink-soft">
-        {scaleName(top.region.level)}·{top.region.name}　滚轮 / 双指缩放，拖拽平移，点格子查看
+        {scaleName(geo.root.level)}·{geo.root.name}（{geo.leaves.length} 处地点）　滚轮 / 双指缩放，拖拽平移，点格子查看
       </p>
 
-      {sel && (
+      {selected && (
         <section aria-label="地点信息" data-testid="cell-card" className="fade-in flex flex-col gap-2 rounded-sm border border-line bg-paper px-3 py-3">
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="font-serif-cn text-base tracking-widest" data-testid="cell-name">
-              {sel.cell.name}
+              {selected.name}
             </span>
-            <span className="rounded-sm border border-line px-1.5 py-0.5 text-xs tracking-widest text-ink-soft">{sel.cell.terrain}</span>
+            <span className="rounded-sm border border-line px-1.5 py-0.5 text-xs tracking-widest text-ink-soft">{selected.terrain}</span>
           </div>
-          <p className="m-0 text-xs leading-relaxed text-ink-soft">{sel.cell.description.trim() || '尚未探明。'}</p>
-          <p className="m-0 text-xs text-ink-soft">
-            所属：{sel.region.name}（{scaleName(sel.region.level)}）
+          {know && (
+            <CellDescription
+              know={know}
+              pending={!!know.detailKey && mapDetail.pending.includes(know.detailKey)}
+              failed={!!know.detailKey && mapDetail.failed.includes(know.detailKey)}
+            />
+          )}
+          <p className="m-0 text-xs leading-relaxed text-ink-soft" data-testid="cell-path">
+            所属：{cellPathText(selected)}
           </p>
-          {sel.region.id === lowest.region.id ? (
-            sel.cell.id === map.locationCellId ? (
+          {selectedIsLeaf ? (
+            selected.id === here.cell.id ? (
               <span className="self-start rounded-sm border border-cinnabar px-2 py-1 text-xs tracking-widest text-cinnabar">你在这里</span>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
@@ -380,18 +504,18 @@ export function MapPanel() {
                   className={BTN}
                   disabled={!canGo}
                   onClick={() => {
-                    setSelected(null)
-                    void travel(sel.cell.id)
+                    setSelectedId(null)
+                    void travel(selected.id)
                   }}
                 >
                   前往
                 </button>
-                {!canGo && busyText && <span className="text-xs text-ink-soft">{busyText}</span>}
-                <TravelInfo cellId={sel.cell.id} />
+                <TravelInfo cellId={selected.id} />
+                {!canGo && busyText && <span className="w-full text-xs text-ink-soft">{busyText}</span>}
               </div>
             )
           ) : (
-            <p className="m-0 text-xs text-ink-soft">这是{scaleName(sel.region.level - 1)}级的地方，只能远观，游历要在本地的{scaleName(lowest.region.level - 1)}之间走动。</p>
+            <p className="m-0 text-xs text-ink-soft">这是{scaleName(selected.region.level - 1)}级的地方，只能远观；放大后点里面的地点前往。</p>
           )}
         </section>
       )}
@@ -399,23 +523,21 @@ export function MapPanel() {
       <section aria-label="可前往的地点" className="flex flex-col gap-1.5">
         <h3 className="m-0 font-serif-cn text-xs tracking-[0.3em] text-ink-soft">本地地点</h3>
         <div className="flex flex-wrap gap-1.5">
-          {lowest.region.cells.map((c) => {
-            const isHere = c.id === map.locationCellId
-            return (
-              <button
-                key={c.id}
-                type="button"
-                data-testid="cell-chip"
-                onClick={() => setSelected({ regionId: lowest.region.id, cellId: c.id })}
-                className={`min-h-9 rounded-sm border px-2 text-xs tracking-wider focus-visible:outline-2 focus-visible:outline-gold ${
-                  isHere ? 'border-cinnabar text-cinnabar' : 'border-line text-ink-soft hover:bg-line/50'
-                }`}
-              >
-                {c.name}
-              </button>
-            )
-          })}
+          {here.region.cells.map((c) => (
+            <button key={c.id} type="button" data-testid="cell-chip" onClick={() => pick(c)} className={CHIP(c.id === here.cell.id)}>
+              {c.name}
+            </button>
+          ))}
         </div>
+        <button
+          type="button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+          className="min-h-9 self-start text-xs tracking-wider text-ink-soft underline underline-offset-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-gold"
+        >
+          {showAll ? '收起其他地点' : `更多……（全部 ${geo.leaves.length} 处地点）`}
+        </button>
+        {showAll && <RegionNode region={geo.root} lowest={geo.lowestLevel} currentId={here.cell.id} onPick={pick} depth={0} />}
       </section>
     </div>
   )

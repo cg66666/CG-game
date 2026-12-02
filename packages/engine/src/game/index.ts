@@ -101,7 +101,7 @@ export function upgradeSavedGame(
     techniques: Array.isArray(game.techniques) ? game.techniques : [],
   }
   // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
-  const map = validMap(game.map)
+  const map = validMap(game.map, game.seed)
   if (map) upgraded.map = map
   else delete upgraded.map
   return upgraded

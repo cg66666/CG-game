@@ -106,11 +106,14 @@ export const PLACEHOLDER = {
   description: '',
 }
 
+/** 生成地图时 AI 批次的并发上限（开局先 1 次 world，再每个最高一级格子 1 次 subtree，这些并发跑） */
+export const MAP_GEN = { concurrency: 4 }
+
 /** 游历事件【草稿】 */
 export const TRAVEL_EVENTS = {
   /**
-   * 路程：每走一格（Delaunay 邻接算跳数）花的年数，按大境界序号查表（修为高了移动也快，所以几乎不随境界变化）。
-   * 取 maxOrder 不小于主角大境界序号的第一档。
+   * 路程：每走「一格」花的年数，按大境界序号查表（修为高了移动也快，所以几乎不随境界变化）。取 maxOrder 不小于主角大境界序号的第一档。
+   * 「一格」= 最低一级相邻格子中心的平均间距；年数 = max(1, round(两地直线距离 / 一格 × 每格年数))。
    */
   yearsPerHop: [
     { maxOrder: 5, years: 1 }, // 炼体 – 融天

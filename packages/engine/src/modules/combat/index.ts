@@ -254,15 +254,20 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
 }
 
 /**
- * 抉择修正后的胜率：战力胜率 + 选对次数 × correctBonus − 选错次数 × wrongPenalty + 实物加成，限制在 [minWinChance, 0.95]
+ * 抉择修正后的胜率：战力胜率 + 各次评级加成之和（COMBAT.ratingBonus）+ 实物加成，限制在 [minWinChance, 0.95]
  * @param base 战力胜率（winChanceByPower）
+ * @param ratings 每次抉择选项的评级（4 上策、3 中策、2 下策、1 败招）
  * @param bonus 实物（combatWin）带来的胜率加成
  */
-export function winChanceWithAnswers(base: number, answers: boolean[], bonus = 0): number {
-  const right = answers.filter(Boolean).length
-  const wrong = answers.length - right
-  const raw = base + right * COMBAT.correctBonus - wrong * COMBAT.wrongPenalty + bonus
+export function winChanceWithAnswers(base: number, ratings: number[], bonus = 0): number {
+  const raw = base + ratings.reduce((sum, r) => sum + ratingBonusOf(r), 0) + bonus
   return Math.min(0.95, Math.max(COMBAT.minWinChance, raw))
+}
+
+function ratingBonusOf(rating: number): number {
+  const v = COMBAT.ratingBonus[rating]
+  if (v === undefined) throw new Error(`未知评级：${rating}`)
+  return v
 }
 
 /** 主角当前战力 / 敌人战力 */
@@ -302,18 +307,22 @@ export function artifactsPromptText(triggered: Triggered[], outcome: BattleOutco
   return list.map((i) => `${i.source === 'technique' ? `《${i.name}》` : i.name}：${ARTIFACT_NOTES[i.effect as ArtifactEffect].story}`).join('\n')
 }
 
+/** 一次抉择的答案：数字是所选选项的评级（视为这次最高评级是 4）；对象多带这次抉择里的最高评级 best，选中最高评级才算「对」 */
+export type ChoiceAnswer = number | { rating: number; best: number }
+
 /**
- * 按作者规则判定结果。answers 是每次抉择选对没对（超时算选错），数量必须等于抉择数：
+ * 按作者规则判定结果。answers 是每次抉择所选选项的评级（4 上策、3 中策、2 下策、1 败招；超时算这次评级最低的选项），数量必须等于抉择数。
+ * 元素可以是评级数字（视为这次抉择的最高评级是 4），或 { rating, best }（best 是这次抉择里评级最高的选项的评级）：
  * - 战力胜率 = winChanceByPower(主角战力 / 敌人战力)，主角战力来自 playerAttributes(game)（含属性实物）；
- * - 全对（有抉择）：敌人战力不高于主角一定胜利；高于主角则按 strongerAllCorrectWinChance 掷骰，赢了胜利，否则成功逃遁；
- * - 有选错：战斗继续到全部抉择结束，再按 winChanceWithAnswers 掷骰，赢了胜利，输了落败；
+ * - 全对（有抉择，每次都选了这次抉择里评级最高的选项）：敌人战力不高于主角一定胜利；高于主角则按 strongerAllCorrectWinChance 掷骰，赢了胜利，否则成功逃遁；
+ * - 有没选最佳的：战斗继续到全部抉择结束，再按 winChanceWithAnswers（战力胜率 + 各次评级加成之和）掷骰，赢了胜利，输了落败；
  * - 没有抉择：按战力胜率（加实物加成）掷骰，输了就是落败。
  * triggered 是这一战触发的实物（先用 rollArtifacts(game, 'combat') 掷出）：combatWin 的件数给胜率加成
  * （受 [minWinChance, 0.95] 约束；「更强且全对」的掷骰最高到 1）。
  */
 export function resolveBattle(
   plan: BattlePlan,
-  answers: boolean[],
+  answers: ChoiceAnswer[],
   game: GameState,
   triggered: Triggered[] = [],
 ): { outcome: BattleOutcome; game: GameState } {
@@ -321,9 +330,14 @@ export function resolveBattle(
   const bonus = combatWinBonus(triggered)
   const mine = combatPower(playerAttributes(game).total)
 
-  if (answers.includes(false) || plan.choices.length === 0) {
+  const picked = answers.map((a) => (typeof a === 'number' ? { rating: a, best: 4 } : a))
+  if (plan.choices.length === 0 || picked.some((a) => a.rating < a.best)) {
     const [v, rng] = nextRandom(game.rng)
-    const chance = winChanceWithAnswers(winChanceByPower(mine / plan.enemyPower), answers, bonus)
+    const chance = winChanceWithAnswers(
+      winChanceByPower(mine / plan.enemyPower),
+      picked.map((a) => a.rating),
+      bonus,
+    )
     return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
   }
   if (plan.enemyPower <= mine) return { outcome: 'win', game }

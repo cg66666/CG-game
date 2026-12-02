@@ -20,33 +20,44 @@ export function enemySchemaFor(hasLoot: boolean) {
   return enemySchema.refine((e) => e.loot !== undefined, { message: '这个敌人带战利品，必须写 loot', path: ['loot'] })
 }
 
-const choiceBase = z.object({
-  prompt: z.string().trim().min(1),
-  options: z
-    .array(z.object({ text: z.string().trim().min(1), correct: z.boolean() }))
-    .min(2)
-    .max(4),
-})
+/** 选项评级：4 上策、3 中策、2 下策、1 败招 */
+export type Rating = 1 | 2 | 3 | 4
 
-/** 抉择（提示词 choice.md 的 output）：至少有一个错误选项 */
-export const choiceSchema = choiceBase.refine((c) => c.options.some((o) => !o.correct), {
-  message: '至少要有一个错误选项',
-  path: ['options'],
-})
+const ratingSchema = z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])
+
+/**
+ * 抉择（提示词 choice.md 的 output）：clue 是前文里的关键线索；3 到 4 个选项，rating 取 1–4（4 上策、3 中策、2 下策、1 败招），
+ * 可以重复，但至少有一个 rating ≥ 3（能提高胜率）、至少有一个 rating ≤ 2（会降低胜率）；reason 说明为什么是这个评级。
+ */
+export const choiceSchema = z
+  .object({
+    prompt: z.string().trim().min(1),
+    clue: z.string().trim().min(1),
+    options: z
+      .array(z.object({ text: z.string().trim().min(1), rating: ratingSchema, reason: z.string().trim().min(1) }))
+      .min(3)
+      .max(4),
+  })
+  .refine((c) => c.options.some((o) => o.rating >= 3), { message: '至少要有一个评级 3 或 4 的选项', path: ['options'] })
+  .refine((c) => c.options.some((o) => o.rating <= 2), { message: '至少要有一个评级 1 或 2 的选项', path: ['options'] })
 export type Choice = z.infer<typeof choiceSchema>
 
-/** 限时的抉择一定有正确答案；不限时的等同 choiceSchema（可以全错，代表陷阱） */
-export function choiceSchemaFor(timed: boolean) {
-  if (!timed) return choiceSchema
-  return choiceSchema.refine((c) => c.options.some((o) => o.correct), {
-    message: '限时的抉择至少要有一个正确选项',
-    path: ['options'],
-  })
+/** 限时与否用同一个规则，保留这个函数是为了调用方不用改 */
+export function choiceSchemaFor(_timed: boolean) {
+  return choiceSchema
 }
 
-/** 超时视为选了第一个错误选项，返回它的下标 */
+/** 这次抉择里评级最高的选项（有多个取第一个） */
+export function bestOption(choice: Choice): Choice['options'][number] {
+  return choice.options.reduce((best, o) => (o.rating > best.rating ? o : best))
+}
+
+/** 超时视为选了评级最低的选项，返回它的下标；有多个最低的取第一个 */
 export function timeoutAnswer(choice: Choice): number {
-  const i = choice.options.findIndex((o) => !o.correct)
-  if (i < 0) throw new Error('抉择没有错误选项')
-  return i
+  if (choice.options.length === 0) throw new Error('抉择没有选项')
+  let idx = 0
+  choice.options.forEach((o, i) => {
+    if (o.rating < choice.options[idx]!.rating) idx = i
+  })
+  return idx
 }

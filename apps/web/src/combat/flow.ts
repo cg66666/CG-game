@@ -3,6 +3,7 @@
 import {
   ageOf,
   applyBattleResult,
+  bestOption,
   choiceSchemaFor,
   enemySchemaFor,
   formatRealm,
@@ -13,6 +14,7 @@ import {
   locationTerrainText,
   rollPassives,
   OUTCOME_LABELS,
+  RATING_LABELS,
   parsePrompt,
   planBattle,
   realmSystemText,
@@ -98,7 +100,20 @@ async function streamNarration(
   return text
 }
 
-/** 等玩家选；限时的到点自动按超时处理（视为选了第一个错误选项） */
+/** 随机打乱 0..n-1 的顺序（只影响界面上选项的排列，不动游戏随机数），避免 AI 总把上策放在第一个 */
+function shuffledOrder(n: number): number[] {
+  const order = Array.from({ length: n }, (_, i) => i)
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[order[i], order[j]] = [order[j]!, order[i]!]
+  }
+  return order
+}
+
+/**
+ * 等玩家选；选项在界面上打乱顺序显示，返回的 index 是原选项的下标（已换算）；
+ * 限时的到点自动按超时处理（视为选了败招）。
+ */
 function waitForChoice(
   ctrl: AbortController,
   choice: Choice,
@@ -123,15 +138,17 @@ function waitForChoice(
 
     const seconds = cp.timed ? cp.timeLimitSeconds : null
     let done = false
+    // order[k] 是界面上第 k 个选项对应的原选项下标
+    const order = shuffledOrder(choice.options.length)
     const ui: CombatChoiceUi = {
       prompt: choice.prompt,
-      options: choice.options.map((o) => o.text),
+      options: order.map((i) => choice.options[i]!.text),
       deadline: seconds === null ? null : Date.now() + seconds * 1000,
       totalSeconds: seconds,
       resolve: (index) => {
         if (done || index < 0 || index >= choice.options.length) return
         done = true
-        finish(index, false)
+        finish(order[index]!, false)
       },
     }
     if (seconds !== null) {
@@ -204,10 +221,12 @@ async function runBattle(
   store().appendEntry('system', `遭遇 ${enemy.name}（${enemy.title}，${enemyRealmText}）`)
   const enemyText = `${enemy.name}，${enemy.title}，${enemyRealmText}。${enemy.appearance.replace(/[。.]+$/, '')}。能力：${enemy.abilities.join('；')}`
 
-  // 3. 叙事与抉择（选错、超时不中断，后面的抉择照常出现，最后一起掷骰）
+  // 3. 叙事与抉择（选了低评级、超时都不中断，后面的抉择照常出现，最后一起掷骰）
   const story: string[] = []
   const choiceLines: string[] = []
-  const answers: boolean[] = []
+  const answers: { rating: number; best: number }[] = []
+  // 结局叙事之后的复盘，每次抉择一行
+  const reviewLines: string[] = []
   const storyText = () => (story.length > 0 ? story.join('\n\n') : '（无）')
 
   for (const cp of plan.choices) {
@@ -249,11 +268,19 @@ async function runBattle(
     const picked = await waitForChoice(ctrl, choice, cp)
     const option = choice.options[picked.index]!
     store().appendEntry('action', picked.timedOut ? '时间已到，你来不及抉择' : `你选择了：${option.text}`)
-    answers.push(option.correct)
+    const best = bestOption(choice)
+    answers.push({ rating: option.rating, best: best.rating })
+    const label = RATING_LABELS[option.rating]
+    const bestText = `最佳：${best.text}（${RATING_LABELS[best.rating]}）`
     choiceLines.push(
       picked.timedOut
-        ? `局面：${choice.prompt}；你没来得及选择（超时未选，视为选了：${option.text}，错误）`
-        : `局面：${choice.prompt}；你选择了：${option.text}（${option.correct ? '正确' : '错误'}）`,
+        ? `局面：${choice.prompt}；线索：${choice.clue}；超时未选，视为选了：${option.text}（${label}）`
+        : `局面：${choice.prompt}；线索：${choice.clue}；你选择了：${option.text}（评级：${label}；理由：${option.reason}）`,
+    )
+    reviewLines.push(
+      picked.timedOut
+        ? `抉择复盘：超时未选，视为选了「${option.text}」——${label}（线索：${choice.clue}）；${bestText}`
+        : `抉择复盘：你选了「${option.text}」——${label}（线索：${choice.clue}）；${bestText}`,
     )
     // 让后文知道玩家做了什么
     story.push(`（${picked.timedOut ? `你来不及抉择，被迫${option.text}` : `你选择了：${option.text}`}）`)
@@ -282,6 +309,8 @@ async function runBattle(
     'combat:ending',
     signal,
   )
+  // 选完当时不提示评级，结局叙事出来之后再复盘
+  for (const line of reviewLines) store().appendEntry('system', line)
 
   // 5. 结算
   // 战利品只有「有」才算数；遭遇提示里不透露有没有

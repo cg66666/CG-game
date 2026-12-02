@@ -10,6 +10,7 @@ import {
   ENEMY_KINDS,
   TERRAINS,
   applyBattleResult,
+  bestOption,
   choiceSchema,
   choiceSchemaFor,
   combatModule,
@@ -195,7 +196,7 @@ describe('resolveBattle（按战力）', () => {
   const g = newGame('resolve')
   const base = winChanceByPower(1) // 战力相当时约 0.636
 
-  const winRate = (p: BattlePlan, answers: boolean[], state: GameState = g) => {
+  const winRate = (p: BattlePlan, answers: number[], state: GameState = g) => {
     let s = state
     let wins = 0
     const n = 6000
@@ -203,7 +204,7 @@ describe('resolveBattle（按战力）', () => {
       const r = resolveBattle(p, answers, s)
       s = r.game
       if (r.outcome === 'win') wins++
-      else expect(r.outcome).toBe('defeat') // 没有「更强且全对」时不会逃遁
+      else expect(r.outcome).toBe('defeat') // 没有「更强且全是上策」时不会逃遁
     }
     return wins / n
   }
@@ -218,46 +219,62 @@ describe('resolveBattle（按战力）', () => {
     expect(resolveBattle(p, [], g).game.rng).not.toBe(g.rng)
   })
 
-  it('一对一错：战力胜率 + 0.15 − 0.25，可能胜利也可能落败', () => {
+  it('一上策一败招：战力胜率 + 0.15 − 0.25，可能胜利也可能落败', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
-    const expected = base + COMBAT.correctBonus - COMBAT.wrongPenalty
-    expect(winRate(p, [true, false])).toBeCloseTo(expected, 1)
-    expect(winRate(p, [false, true])).toBeCloseTo(expected, 1)
-    const r = resolveBattle(p, [true, false], g)
+    const expected = base + COMBAT.ratingBonus[4]! + COMBAT.ratingBonus[1]!
+    expect(winRate(p, [4, 1])).toBeCloseTo(expected, 1)
+    expect(winRate(p, [1, 4])).toBeCloseTo(expected, 1)
+    const r = resolveBattle(p, [4, 1], g)
     expect(r.game.rng).not.toBe(g.rng)
-    expect(resolveBattle(p, [true, false], g)).toEqual(r)
+    expect(resolveBattle(p, [4, 1], g)).toEqual(r)
   })
 
-  it('全错：胜率按公式大幅降低，触底 0.05', () => {
+  it('全是败招：胜率按公式大幅降低，触底 0.05', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
-    expect(winRate(p, [false, false])).toBeCloseTo(base - 2 * COMBAT.wrongPenalty, 1)
-    expect(winRate(plan({ enemyPower: 400, choices: [timedChoice] }), [false])).toBeLessThan(0.1)
+    expect(winRate(p, [1, 1])).toBeCloseTo(base + 2 * COMBAT.ratingBonus[1]!, 1)
+    expect(winRate(plan({ enemyPower: 400, choices: [timedChoice] }), [1])).toBeLessThan(0.1)
   })
 
   it('winChanceWithAnswers：叠加与上下限 [0.05, 0.95]', () => {
-    expect(winChanceWithAnswers(0.6, [true, false])).toBeCloseTo(0.5)
-    expect(winChanceWithAnswers(0.6, [true, true, true, true], 0)).toBe(0.95)
-    expect(winChanceWithAnswers(0.1, [false, false])).toBe(COMBAT.minWinChance)
+    expect(winChanceWithAnswers(0.6, [4, 1])).toBeCloseTo(0.5)
+    expect(winChanceWithAnswers(0.6, [4, 4, 4, 4], 0)).toBe(0.95)
+    expect(winChanceWithAnswers(0.1, [1, 1])).toBe(COMBAT.minWinChance)
+    // 评级加成：上策 +0.15、中策 +0.05、下策 −0.10、败招 −0.25
+    expect(winChanceWithAnswers(0.6, [3])).toBeCloseTo(0.65)
+    expect(winChanceWithAnswers(0.6, [2])).toBeCloseTo(0.5)
+    expect(winChanceWithAnswers(0.6, [3, 2, 1])).toBeCloseTo(0.6 + 0.05 - 0.1 - 0.25)
+    expect(() => winChanceWithAnswers(0.6, [5])).toThrow('未知评级')
     expect(winChanceWithAnswers(0.6, [], 0.15)).toBeCloseTo(0.75)
   })
 
-  it('抉择全对：敌人战力不高于主角，一定胜利，不消耗随机数', () => {
+  it('按评级算胜率：一上策一中策 +0.20，一下策 −0.10；有中策或下策就不走「全是上策」规则', () => {
+    const p = plan({ choices: [freeChoice, freeChoice] })
+    expect(winRate(p, [4, 3])).toBeCloseTo(base + 0.2, 1)
+    expect(winRate(p, [3, 3])).toBeCloseTo(base + 0.1, 1)
+    expect(winRate(plan({ choices: [freeChoice] }), [2])).toBeCloseTo(base - 0.1, 1)
+    // 敌人更弱时只有全是上策才必胜
+    const weak = plan({ enemyPower: 50, choices: [freeChoice, freeChoice] })
+    expect(resolveBattle(weak, [4, 4], g).game.rng).toBe(g.rng)
+    expect(resolveBattle(weak, [4, 3], g).game.rng).not.toBe(g.rng)
+  })
+
+  it('抉择全是上策：敌人战力不高于主角，一定胜利，不消耗随机数', () => {
     for (const enemyPower of [50, 100]) {
       const p = plan({ enemyPower, choices: [freeChoice, timedChoice] })
-      const r = resolveBattle(p, [true, true], g)
+      const r = resolveBattle(p, [4, 4], g)
       expect(r.outcome).toBe('win')
       expect(r.game.rng).toBe(g.rng)
     }
   })
 
-  it('抉择全对：敌人战力高于主角，胜利或成功逃遁各约一半，两种都会出现，不会落败', () => {
+  it('抉择全是上策：敌人战力高于主角，胜利或成功逃遁各约一半，两种都会出现，不会落败', () => {
     const p = plan({ enemyPower: 101, offset: 1, tier: 'stronger', choices: [timedChoice] })
     const seen = new Set<string>()
     let state = g
     let wins = 0
     const n = 4000
     for (let i = 0; i < n; i++) {
-      const r = resolveBattle(p, [true], state)
+      const r = resolveBattle(p, [4], state)
       state = r.game
       seen.add(r.outcome)
       if (r.outcome === 'win') wins++
@@ -266,7 +283,7 @@ describe('resolveBattle（按战力）', () => {
     expect(wins / n).toBeCloseTo(COMBAT.strongerAllCorrectWinChance, 1)
   })
 
-  it('「更强」按战力判定：属性高到压过敌人，高一两个小境界的敌人全对也必胜', () => {
+  it('「更强」按战力判定：属性高到压过敌人，高一两个小境界的敌人全是上策也必胜', () => {
     // 星辰境初期主角（基础战力 ≈ 476）对高 2 个小境界的敌人（星辰境后期，战力 ≈ 673）：基础战力不够
     const player = withRealm(newGame('p'), realmAt('xingchen', 1))
     const enemyRealm = enemyRealmFor(player.realm, 2)
@@ -274,7 +291,7 @@ describe('resolveBattle（按战力）', () => {
     let sawEscape = false
     let s = player
     for (let i = 0; i < 100; i++) {
-      const r = resolveBattle(enemy, [true], s)
+      const r = resolveBattle(enemy, [4], s)
       s = r.game
       if (r.outcome === 'escape') sawEscape = true
     }
@@ -295,19 +312,20 @@ describe('resolveBattle（按战力）', () => {
         },
       ],
     }
-    for (let i = 0; i < 50; i++) expect(resolveBattle(enemy, [true], boosted).outcome).toBe('win')
+    for (let i = 0; i < 50; i++) expect(resolveBattle(enemy, [4], boosted).outcome).toBe('win')
   })
 
-  it('答案数量与抉择数不一致时抛错（包括选错后提前结束）', () => {
+  it('答案数量与抉择数不一致时抛错（包括选了败招后提前结束）', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
-    expect(() => resolveBattle(p, [true], g)).toThrow()
-    expect(() => resolveBattle(p, [false], g)).toThrow()
-    expect(() => resolveBattle(p, [true, true, true], g)).toThrow()
+    expect(() => resolveBattle(p, [4], g)).toThrow()
+    expect(() => resolveBattle(p, [1], g)).toThrow()
+    expect(() => resolveBattle(p, [4, 4, 4], g)).toThrow()
   })
 })
 
 describe('schema 与 timeoutAnswer', () => {
-  const ok = { prompt: '眼下该怎么办', options: [{ text: '退', correct: true }, { text: '进', correct: false }] }
+  const opts = (ratings: number[]) => ratings.map((rating, i) => ({ text: `选项${i + 1}`, rating: rating as 1 | 2 | 3 | 4, reason: `理由${i + 1}` }))
+  const ok = { prompt: '眼下该怎么办', clue: '它出招前总先抬左爪', options: opts([2, 4, 1, 3]) }
 
   it('enemySchema：能力 1–3 项、字段非空', () => {
     const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'] }
@@ -317,27 +335,90 @@ describe('schema 与 timeoutAnswer', () => {
     expect(enemySchema.safeParse({ ...e, name: ' ' }).success).toBe(false)
   })
 
-  it('choiceSchema：2–4 个选项，至少一个错误选项', () => {
+  it('choiceSchema：clue 非空、3–4 个选项、评级可重复，但要有正向（≥3）和负向（≤2）选项', () => {
     expect(choiceSchema.safeParse(ok).success).toBe(true)
-    expect(choiceSchema.safeParse({ ...ok, options: [ok.options[0]] }).success).toBe(false)
-    expect(choiceSchema.safeParse({ ...ok, options: Array(5).fill(ok.options[1]) }).success).toBe(false)
-    const allRight = { ...ok, options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] }
-    expect(choiceSchema.safeParse(allRight).success).toBe(false)
+    // 3 个选项
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 2, 1]) }).success).toBe(true)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([3, 2, 2]) }).success).toBe(true)
+    // 评级重复
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 4, 2, 1]) }).success).toBe(true)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([3, 3, 1, 1]) }).success).toBe(true)
+    // 缺少正向或负向选项
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 3, 3, 4]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([2, 2, 1]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([1, 1, 1, 1]) }).success).toBe(false)
+    // 评级越界、缺评级 / reason / clue
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 3, 2, 5]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 3, 2, 0]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: [{ text: 'a', reason: 'r' }, ...opts([4, 1, 2])] }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: [{ text: 'a', rating: 1 }, ...opts([4, 3, 2])] }).success).toBe(false)
+    const { clue: _c, ...noClue } = ok
+    expect(choiceSchema.safeParse(noClue).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, clue: ' ' }).success).toBe(false)
+    // 选项数不是 3–4
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 1]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: opts([4, 3, 2, 1, 1]) }).success).toBe(false)
+    expect(choiceSchema.safeParse({ ...ok, options: [] }).success).toBe(false)
   })
 
-  it('choiceSchemaFor：限时要求有正确选项，不限时可以全错', () => {
-    const allWrong = { ...ok, options: [{ text: 'a', correct: false }, { text: 'b', correct: false }] }
-    expect(choiceSchemaFor(true).safeParse(ok).success).toBe(true)
-    expect(choiceSchemaFor(true).safeParse(allWrong).success).toBe(false)
-    expect(choiceSchemaFor(false).safeParse(allWrong).success).toBe(true)
-    expect(choiceSchemaFor(false).safeParse({ ...ok, options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] }).success).toBe(false)
+  it('choiceSchemaFor：限时与否同一个规则', () => {
+    for (const timed of [true, false]) {
+      expect(choiceSchemaFor(timed).safeParse(ok).success).toBe(true)
+      expect(choiceSchemaFor(timed).safeParse({ ...ok, options: opts([4, 3, 3, 4]) }).success).toBe(false)
+    }
   })
 
-  it('timeoutAnswer 返回第一个错误选项的下标', () => {
-    expect(timeoutAnswer(ok)).toBe(1)
-    const c = { prompt: 'p', options: [{ text: 'a', correct: true }, { text: 'b', correct: true }, { text: 'c', correct: false }, { text: 'd', correct: false }] }
-    expect(timeoutAnswer(c)).toBe(2)
-    expect(() => timeoutAnswer({ prompt: 'p', options: [{ text: 'a', correct: true }, { text: 'b', correct: true }] })).toThrow()
+  it('timeoutAnswer 返回评级最低的选项下标，有多个最低的取第一个', () => {
+    expect(timeoutAnswer(ok)).toBe(2)
+    expect(timeoutAnswer({ ...ok, options: opts([1, 2, 3, 4]) })).toBe(0)
+    expect(timeoutAnswer({ ...ok, options: opts([4, 3, 2, 1]) })).toBe(3)
+    expect(timeoutAnswer({ ...ok, options: opts([4, 2, 3]) })).toBe(1) // 最低是下策
+    expect(timeoutAnswer({ ...ok, options: opts([4, 2, 3, 2]) })).toBe(1) // 并列取第一个
+    expect(timeoutAnswer({ ...ok, options: opts([3, 1, 1, 4]) })).toBe(1)
+  })
+
+  it('bestOption 返回评级最高的选项，并列取第一个', () => {
+    expect(bestOption(ok).text).toBe('选项2')
+    expect(bestOption({ ...ok, options: opts([3, 2, 3]) }).text).toBe('选项1')
+    expect(bestOption({ ...ok, options: opts([2, 3, 1]) }).rating).toBe(3)
+  })
+})
+
+describe('resolveBattle：「全对」按这次抉择里的最高评级判断', () => {
+  const g = newGame('best')
+  const p = plan({ enemyPower: 400, offset: 2, tier: 'muchStronger', choices: [freeChoice, freeChoice] }) // 敌人比主角强很多
+
+  it('每次都选了最高评级的选项（哪怕最高只有中策）：走全对规则，只会胜利或逃遁，不会落败', () => {
+    const seen = new Set<string>()
+    let s = g
+    for (let i = 0; i < 300; i++) {
+      const r = resolveBattle(p, [{ rating: 3, best: 3 }, { rating: 4, best: 4 }], s)
+      s = r.game
+      seen.add(r.outcome)
+    }
+    expect(seen).toEqual(new Set(['win', 'escape']))
+  })
+
+  it('有一次没选最高评级的：按评级加成掷骰，可能落败', () => {
+    // 这次最高是 4，选了 3 → 不算全对
+    let defeats = 0
+    let s = g
+    for (let i = 0; i < 300; i++) {
+      const r = resolveBattle(p, [{ rating: 4, best: 4 }, { rating: 3, best: 4 }], s)
+      s = r.game
+      if (r.outcome === 'defeat') defeats++
+    }
+    expect(defeats).toBeGreaterThan(200) // 战力差距大，胜率只有约 0.05 + 0.2
+  })
+
+  it('数字写法视为最高评级是 4；按评级胜率与 {rating, best} 写法一致', () => {
+    const p1 = plan({ choices: [freeChoice] })
+    expect(resolveBattle(p1, [3], g)).toEqual(resolveBattle(p1, [{ rating: 3, best: 4 }], g))
+    // 最高评级是 3 时选 3 是全对：战力不低于敌人时一定胜利且不消耗随机数
+    const weak = plan({ enemyPower: 50, choices: [freeChoice] })
+    const r = resolveBattle(weak, [{ rating: 3, best: 3 }], g)
+    expect(r.outcome).toBe('win')
+    expect(r.game.rng).toBe(g.rng)
   })
 })
 
