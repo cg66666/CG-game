@@ -13,6 +13,7 @@ import {
   lootPromptText,
   locationTerrainText,
   rollPassives,
+  ESCAPE_CHOICE_TEXT,
   OUTCOME_LABELS,
   RATING_LABELS,
   parsePrompt,
@@ -20,8 +21,10 @@ import {
   realmSystemText,
   renderPrompt,
   resolveBattle,
+  rollActiveEscape,
   TIER_LABELS,
   timeoutAnswer,
+  type BattleOutcome,
   type BattlePlan,
   type Choice,
   type ChoicePlan,
@@ -112,22 +115,23 @@ function shuffledOrder(n: number): number[] {
 
 /**
  * 等玩家选；选项在界面上打乱顺序显示，返回的 index 是原选项的下标（已换算）；
- * 限时的到点自动按超时处理（视为选了败招）。
+ * 限时的到点自动按超时处理（视为选了败招，不算逃跑）。
+ * 界面上 AI 选项下面还有代码固定加的「设法脱身（逃跑）」按钮：选了返回 escape: true，index 是评级最低的选项（逃跑失败时按它处理），由调用方掷骰定成败。
  */
 function waitForChoice(
   ctrl: AbortController,
   choice: Choice,
   cp: ChoicePlan,
-): Promise<{ index: number; timedOut: boolean }> {
+): Promise<{ index: number; timedOut: boolean; escape: boolean }> {
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined
     const cleanup = () => {
       if (timer !== undefined) clearTimeout(timer)
       ctrl.signal.removeEventListener('abort', onAbort)
     }
-    const finish = (index: number, timedOut: boolean) => {
+    const finish = (index: number, timedOut: boolean, escape = false) => {
       cleanup()
-      resolve({ index, timedOut })
+      resolve({ index, timedOut, escape })
     }
     const onAbort = () => {
       cleanup()
@@ -149,6 +153,11 @@ function waitForChoice(
         if (done || index < 0 || index >= choice.options.length) return
         done = true
         finish(order[index]!, false)
+      },
+      escape: () => {
+        if (done) return
+        done = true
+        finish(timeoutAnswer(choice), false, true)
       },
     }
     if (seconds !== null) {
@@ -227,6 +236,8 @@ async function runBattle(
   const answers: { rating: number; best: number }[] = []
   // 结局叙事之后的复盘，每次抉择一行
   const reviewLines: string[] = []
+  // 主动逃跑成功：战斗立刻结束，后面的抉择不再出现
+  let escaped = false
   const storyText = () => (story.length > 0 ? story.join('\n\n') : '（无）')
 
   for (const cp of plan.choices) {
@@ -267,6 +278,28 @@ async function runBattle(
 
     const picked = await waitForChoice(ctrl, choice, cp)
     const option = choice.options[picked.index]!
+    if (picked.escape) {
+      // 玩家选了「设法脱身」：用游戏随机数掷主动逃跑成功率（随机数立即写回）
+      const roll = rollActiveEscape(store().game)
+      store().setGame(roll.game)
+      const best = bestOption(choice)
+      const head = `局面：${choice.prompt}；线索：${choice.clue}；你选择了：${ESCAPE_CHOICE_TEXT}`
+      if (roll.success) {
+        store().appendEntry('action', `你选择了：${ESCAPE_CHOICE_TEXT}，脱身成功`)
+        choiceLines.push(`${head}（成功）`)
+        reviewLines.push(`抉择复盘：你选择${ESCAPE_CHOICE_TEXT}——成功`)
+        story.push(`（你选择了：${ESCAPE_CHOICE_TEXT}，成功脱身）`)
+        escaped = true
+        break
+      }
+      // 失败：这次抉择按选了评级最低的选项处理，战斗继续
+      store().appendEntry('action', `你选择了：${ESCAPE_CHOICE_TEXT}，脱身未成`)
+      answers.push({ rating: option.rating, best: best.rating })
+      choiceLines.push(`${head}（未成，视为败招）`)
+      reviewLines.push(`抉择复盘：你选择${ESCAPE_CHOICE_TEXT}——未成`)
+      story.push(`（你选择了：${ESCAPE_CHOICE_TEXT}，脱身未成）`)
+      continue
+    }
     store().appendEntry('action', picked.timedOut ? '时间已到，你来不及抉择' : `你选择了：${option.text}`)
     const best = bestOption(choice)
     answers.push({ rating: option.rating, best: best.rating })
@@ -290,7 +323,10 @@ async function runBattle(
   patchCombat(ctrl, { phase: 'ending', choice: undefined })
   // 这一战触发的实物和被动功法（各自独立掷骰），再按它们的加成判定结果
   const rolled = rollPassives(store().game, 'combat')
-  const resolved = resolveBattle(plan, answers, rolled.game, rolled.triggered)
+  // 主动逃跑成功的直接是「成功逃遁」；其余按胜率掷骰（输了还可能自动逃掉）
+  const resolved: { outcome: BattleOutcome; game: typeof rolled.game } = escaped
+    ? { outcome: 'escape', game: rolled.game }
+    : resolveBattle(plan, answers, rolled.game, rolled.triggered)
   await streamNarration(
     client,
     prompts.narrateEnding,

@@ -74,9 +74,37 @@ export interface BattlePlan {
   hasLoot: boolean
 }
 
-export type BattleOutcome = 'win' | 'defeat'
+export type BattleOutcome = 'win' | 'escape' | 'defeat'
 
-export const OUTCOME_LABELS: Record<BattleOutcome, string> = { win: '胜利', defeat: '落败' }
+export const OUTCOME_LABELS: Record<BattleOutcome, string> = { win: '胜利', escape: '成功逃遁', defeat: '落败' }
+
+/** 抉择时由代码固定加的逃跑选项的名字（不是 AI 选项，没有评级，不参与打乱顺序）；界面上显示成「设法脱身（逃跑）」 */
+export const ESCAPE_CHOICE_TEXT = '设法脱身'
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+/** 主动逃跑的成功率：clamp(activeBase + 运 / 250, activeMin, activeMax) */
+export function activeEscapeChance(luck: number): number {
+  const e = COMBAT.escape
+  return clamp(e.activeBase + (Number.isFinite(luck) ? luck : 0) / 250, e.activeMin, e.activeMax)
+}
+
+/** 最终掷骰输了以后自动逃掉的几率：clamp(运 / 200, 0, autoOnLossMax) */
+export function autoEscapeChance(luck: number): number {
+  const e = COMBAT.escape
+  return clamp((Number.isFinite(luck) ? luck : 0) * e.autoOnLossPerLuck, 0, e.autoOnLossMax)
+}
+
+/**
+ * 玩家在抉择时选了「设法脱身」：用 game.rng 掷一次主动逃跑成功率。
+ * 成功：战斗立刻结束，调用方改用 applyBattleResult(…, 'escape') 结算，后面的抉择不再出现；
+ * 失败：这次抉择按选了评级最低的选项处理（调用方用 timeoutAnswer 取那个选项），战斗继续。
+ * 只返回新的随机数状态，不改运（运在结算时扣）。
+ */
+export function rollActiveEscape(game: GameState): { success: boolean; game: GameState } {
+  const [v, rng] = nextRandom(game.rng)
+  return { success: v < activeEscapeChance(game.luck), game: { ...game, rng } }
+}
 
 const fmt = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
 
@@ -313,11 +341,12 @@ export type ChoiceAnswer = number | { rating: number; best: number }
 
 /**
  * 按作者规则判定结果。answers 是每次抉择所选选项的评级（4 上策、3 中策、2 下策、1 败招；超时算这次评级最低的选项），数量必须等于抉择数。
- * 元素可以是评级数字，或 { rating, best }（best 是这次抉择里评级最高的选项的评级，只用于复盘，不影响结果）。结果只有胜利和落败两种，没有「全对必胜」，全对也只是不断加胜率：
+ * 元素可以是评级数字，或 { rating, best }（best 是这次抉择里评级最高的选项的评级，只用于复盘，不影响结果）。没有「全对必胜」，全对也只是不断加胜率；结果有胜利、成功逃遁、落败三种：
  * - 战力对比胜率 p = winChanceByPower(主角战力 / 敌人战力, 大境界差)：基础胜率 0.5 × r（战力翻倍正好 100%，不封顶），只有大境界不同时才有境界压制（除法），主角战力来自 playerAttributes(game)（含属性实物）；
  *   p ≥ 1（或 plan.autoWin）：战力碾压，直接判为胜利，不掷骰、不看抉择；
  *   p < 1：p + 正向评级加成之和（对方高大境界时除以 3^|d|）+ 负向评级加成之和 + 宝物 / 功法加成，最后截断到 [minWinChance, 1]；
- * - 其余：最终胜率 = winChanceWithAnswers（战力对比胜率 + 评级加成 + 宝物 / 功法加成），截断到 [minWinChance, 1] 后掷一次骰，赢了胜利，输了落败（没有抉择时评级加成为 0）。
+ * - 其余：最终胜率 = winChanceWithAnswers（战力对比胜率 + 评级加成 + 宝物 / 功法加成），截断到 [minWinChance, 1] 后掷一次骰，赢了胜利（没有抉择时评级加成为 0）；
+ *   输了再按 autoEscapeChance(运) 掷一次骰，成功就是成功逃遁，否则落败。主动逃跑成功在抉择时就结束了，不经过这里。
  * triggered 是这一战触发的实物（先用 rollArtifacts(game, 'combat') 掷出）：combatWin 的件数给胜率加成
  * （受 [minWinChance, 1] 约束）。
  */
@@ -337,7 +366,9 @@ export function resolveBattle(
   const ratings = answers.map((a) => (typeof a === 'number' ? a : a.rating))
   const chance = winChanceWithAnswers(winChanceByPower(mine / plan.enemyPower, gap), ratings, bonus, gap)
   const [v, rng] = nextRandom(game.rng)
-  return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
+  if (v < chance) return { outcome: 'win', game: { ...game, rng } }
+  const [e, rng2] = nextRandom(rng)
+  return { outcome: e < autoEscapeChance(game.luck) ? 'escape' : 'defeat', game: { ...game, rng: rng2 } }
 }
 
 /** 落败养伤的年数 */
@@ -348,9 +379,9 @@ export function injuryYears(game: GameState): number {
 }
 
 /**
- * 结算战斗：先过 yearsPerBattle 年；
- * 胜利按比例给经验；落败扣修为再养伤（花时间，可能把寿元耗尽）。
- * 胜利且敌人带战利品（loot，品级取 plan.lootGrade）时放进行囊；落败拿不到。
+ * 结算战斗：先过 yearsPerBattle 年（草稿，现在是 0：战斗本身不耗时，三种结果都不推进时间，落败的养伤年数另算）；
+ * 胜利按比例给经验；落败扣修为再养伤（花时间，可能把寿元耗尽）；成功逃遁没有修为、没有战利品、不扣修为、不养伤，只扣运 COMBAT.escape.luckCost（最低到 0）。
+ * 胜利且敌人带战利品（loot，品级取 plan.lootGrade）时放进行囊；逃遁和落败拿不到。
  * 过程中坐化（寿元耗尽、道境超时回档）就不再结算奖惩。
  * triggered 是这一战触发的实物：combatExp 在胜利时让经验 ×(1 + 0.5 × 件数)；combatGuard 在落败时不扣修为；
  * 落败时有疗伤次数（buffs.healCharges）就消耗一次，免掉养伤。
@@ -365,8 +396,18 @@ export function applyBattleResult(
   if (game.status === 'dead') throw new Error('主角已坐化，无法结算战斗')
   const events: GameEvent[] = []
   const realmBefore = game.realm.realmId
-  let g = spendTime(game, COMBAT.yearsPerBattle, events).game
-  if (g.status === 'dead' || g.realm.realmId !== realmBefore) return { game: g, events }
+  let g = game
+  if (COMBAT.yearsPerBattle > 0) {
+    g = spendTime(game, COMBAT.yearsPerBattle, events).game
+    if (g.status === 'dead' || g.realm.realmId !== realmBefore) return { game: g, events }
+  }
+
+  if (outcome === 'escape') {
+    const cost = Math.min(g.luck, COMBAT.escape.luckCost)
+    for (const item of activeArtifacts(triggered, 'escape')) events.push({ kind: 'system', text: artifactEvent(item) })
+    events.push({ kind: 'system', text: `成功脱身，运 −${fmt(cost)}` })
+    return { game: { ...g, luck: g.luck - cost }, events }
+  }
 
   const required = requiredCultivation(g.realm)
   if (outcome === 'win') {

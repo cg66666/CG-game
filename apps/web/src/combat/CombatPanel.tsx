@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ESCAPE_CHOICE_TEXT } from '@cg-game/engine'
 import { useGameStore, type CombatChoiceUi, type CombatPhase } from '../game/store'
 
 const WRAP =
@@ -45,6 +46,7 @@ function Countdown({ choice }: { choice: CombatChoiceUi }) {
 export function CombatPanel() {
   const combat = useGameStore((s) => s.combat)
   const answerChoice = useGameStore((s) => s.answerChoice)
+  const chooseEscape = useGameStore((s) => s.chooseEscape)
   if (!combat) return null
   const choice = combat.choice
 
@@ -66,6 +68,15 @@ export function CombatPanel() {
                   {text}
                 </button>
               ))}
+              {/* 代码固定加的逃跑选项：不是 AI 选项，没有评级，不参与打乱顺序，永远排在最后 */}
+              <button
+                type="button"
+                data-testid="combat-escape"
+                onClick={() => chooseEscape()}
+                className="min-h-11 rounded-sm border border-dashed border-line px-4 py-2 text-left font-serif-cn text-sm leading-relaxed text-ink-soft hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold"
+              >
+                {ESCAPE_CHOICE_TEXT}（逃跑）
+              </button>
             </div>
           </>
         ) : (

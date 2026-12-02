@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { basePower, newGame, realmGap, winChanceByPower, type GameState } from '../../game'
+import { nextRandom } from '../../random'
 import { ageOf } from '../time'
 import { REALMS, getRealm, stageCount, type RealmState } from '../realm'
 import { modules } from '..'
@@ -19,8 +20,12 @@ import {
   enemySchemaFor,
   injuryYears,
   planBattle,
+  ESCAPE_CHOICE_TEXT,
   OUTCOME_LABELS,
+  activeEscapeChance,
+  autoEscapeChance,
   resolveBattle,
+  rollActiveEscape,
   rewardRatioFor,
   rollLootGrade,
   tierOfOffset,
@@ -205,7 +210,7 @@ describe('resolveBattle（按战力）', () => {
       const r = resolveBattle(p, answers, s)
       s = r.game
       if (r.outcome === 'win') wins++
-      else expect(r.outcome).toBe('defeat') // 结果只有胜利和落败两种
+      else expect(['defeat', 'escape']).toContain(r.outcome) // 没赢就是落败，或输了以后自动逃掉
     }
     return wins / n
   }
@@ -352,8 +357,8 @@ describe('resolveBattle（按战力）', () => {
     expect(winRate(stronger, [4])).toBeCloseTo(0.5 * (100 / 101) + 0.15, 1)
   })
 
-  it('战斗结果只有胜利和落败两种，没有成功逃遁', () => {
-    expect(Object.keys(OUTCOME_LABELS).sort()).toEqual(['defeat', 'win'])
+  it('战斗结果只有胜利、成功逃遁、落败三种', () => {
+    expect(OUTCOME_LABELS).toEqual({ win: '胜利', escape: '成功逃遁', defeat: '落败' })
     const seen = new Set<string>()
     let s = g
     for (const enemyPower of [30, 60, 100, 101, 400, 1000]) {
@@ -366,7 +371,7 @@ describe('resolveBattle（按战力）', () => {
         }
       }
     }
-    expect(seen).toEqual(new Set(['win', 'defeat']))
+    expect(seen).toEqual(new Set(['win', 'escape', 'defeat']))
   })
 
   it('战力对比胜率 ≥ 100%（autoWin）仍然直接胜利，不掷骰', () => {
@@ -486,7 +491,7 @@ describe('resolveBattle：{ rating, best } 写法只用于复盘，不影响结�
       s = r.game
       seen.add(r.outcome)
     }
-    expect(seen).toEqual(new Set(['win', 'defeat']))
+    expect(seen).toEqual(new Set(['win', 'escape', 'defeat']))
   })
 
   it('有一次没选最高评级的：按评级加成掷骰，可能落败', () => {
@@ -496,7 +501,7 @@ describe('resolveBattle：{ rating, best } 写法只用于复盘，不影响结�
     for (let i = 0; i < 300; i++) {
       const r = resolveBattle(p, [{ rating: 4, best: 4 }, { rating: 3, best: 4 }], s)
       s = r.game
-      if (r.outcome === 'defeat') defeats++
+      if (r.outcome !== 'win') defeats++ // 没赢（落败或输了以后自动逃掉）
     }
     expect(defeats).toBeGreaterThan(150) // 战力差距大，胜率只有约 0.125 + 0.2
   })
@@ -511,14 +516,154 @@ describe('resolveBattle：{ rating, best } 写法只用于复盘，不影响结�
   })
 })
 
+describe('逃跑', () => {
+  const at = (luck: number): GameState => ({ ...newGame('escape'), luck })
+  const hopeless = plan({ enemyPower: 1000, choices: [] }) // 战力比 0.1，胜率触底 5%
+
+  it('主动逃跑成功率 = clamp(0.4 + 运 / 250, 0.2, 0.9)：运 50 时 60%，运 0 时 40%，运 100 时 80%，上下限正确', () => {
+    expect(activeEscapeChance(50)).toBeCloseTo(0.6, 12)
+    expect(activeEscapeChance(0)).toBeCloseTo(0.4, 12)
+    expect(activeEscapeChance(100)).toBeCloseTo(0.8, 12)
+    expect(activeEscapeChance(-1000)).toBe(COMBAT.escape.activeMin)
+    expect(activeEscapeChance(1000)).toBe(COMBAT.escape.activeMax)
+    expect(activeEscapeChance(Number.NaN)).toBeCloseTo(0.4, 12)
+    expect(activeEscapeChance(80)).toBeGreaterThan(activeEscapeChance(20))
+  })
+
+  it('输了自动逃掉的几率 = clamp(运 / 200, 0, 0.5)：运 50 时 25%，运 0 时没有，运 100 及以上封顶 50%', () => {
+    expect(autoEscapeChance(50)).toBeCloseTo(0.25, 12)
+    expect(autoEscapeChance(20)).toBeCloseTo(0.1, 12)
+    expect(autoEscapeChance(0)).toBe(0)
+    expect(autoEscapeChance(-30)).toBe(0)
+    expect(autoEscapeChance(100)).toBe(0.5)
+    expect(autoEscapeChance(200)).toBe(COMBAT.escape.autoOnLossMax)
+    expect(COMBAT.escape.luckCost).toBe(5)
+  })
+
+  it('rollActiveEscape：按成功率掷一次骰，只推进随机数，不改运；同一状态结果相同', () => {
+    for (const [luck, chance] of [[50, 0.6], [0, 0.4], [100, 0.8]] as const) {
+      let s = at(luck)
+      let ok = 0
+      const n = 6000
+      for (let i = 0; i < n; i++) {
+        const r = rollActiveEscape(s)
+        expect(r.game.rng).not.toBe(s.rng)
+        expect(r.game.luck).toBe(luck)
+        if (r.success) ok++
+        s = r.game
+      }
+      expect(ok / n).toBeCloseTo(chance, 1)
+    }
+    const a = rollActiveEscape(at(50))
+    expect(rollActiveEscape(at(50))).toEqual(a)
+  })
+
+  it('输了以后自动逃脱：几率随运变化（运 50 约 25%，运 0 从不逃，运 100 约 50%），不影响胜负本身', () => {
+    const stat = (luck: number) => {
+      let s = at(luck)
+      const c = { win: 0, escape: 0, defeat: 0 }
+      const n = 8000
+      for (let i = 0; i < n; i++) {
+        const r = resolveBattle(hopeless, [], s)
+        s = r.game
+        c[r.outcome]++
+      }
+      return { winRate: c.win / n, escapeOfLoss: c.escape / (c.escape + c.defeat), c }
+    }
+    const l0 = stat(0)
+    const l50 = stat(50)
+    const l100 = stat(100)
+    expect(l0.c.escape).toBe(0)
+    expect(l50.escapeOfLoss).toBeCloseTo(0.25, 1)
+    expect(l100.escapeOfLoss).toBeCloseTo(0.5, 1)
+    expect(l100.escapeOfLoss).toBeGreaterThan(l50.escapeOfLoss)
+    // 赢的概率只看战力和加成，和运无关
+    for (const r of [l0, l50, l100]) expect(r.winRate).toBeCloseTo(COMBAT.minWinChance, 1)
+  })
+
+  it('赢了不会逃跑；输了才再掷一次骰（赢的时候只消耗一个随机数）', () => {
+    const sure = plan({ enemyPower: 100, choices: [freeChoice] })
+    const g50 = at(50)
+    let wins = 0
+    let losses = 0
+    for (let i = 0; i < 400; i++) {
+      const start = { ...g50, rng: i * 7919 + 1 }
+      const r = resolveBattle(sure, [4], start)
+      const [, one] = nextRandom(start.rng)
+      if (r.outcome === 'win') {
+        wins++
+        expect(r.game.rng).toBe(one) // 赢了只掷胜负一次
+      } else {
+        losses++
+        expect(r.game.rng).toBe(nextRandom(one)[1]) // 输了再掷一次自动逃脱
+      }
+    }
+    expect(wins).toBeGreaterThan(100)
+    expect(losses).toBeGreaterThan(50)
+  })
+
+  it('直接胜利（autoWin）没有抉择也不会输，所以不会逃跑，不掷骰', () => {
+    for (const luck of [0, 50, 100]) {
+      const s = at(luck)
+      const r = resolveBattle(plan({ enemyPower: 50, choices: [], autoWin: true }), [], s)
+      expect(r.outcome).toBe('win')
+      expect(r.game).toBe(s)
+    }
+  })
+
+  it('主动逃跑失败：这次抉择按选了评级最低的选项处理（用 timeoutAnswer 取那个选项），战斗继续', () => {
+    const choice = { prompt: '眼下该怎么办', clue: '线索', options: [{ text: 'a', rating: 2, reason: 'r' }, { text: 'b', rating: 4, reason: 'r' }, { text: 'c', rating: 1, reason: 'r' }, { text: 'd', rating: 3, reason: 'r' }] } as Parameters<typeof timeoutAnswer>[0]
+    const lowest = choice.options[timeoutAnswer(choice)]!.rating
+    expect(lowest).toBe(1)
+    const p = plan({ choices: [freeChoice] })
+    const s = at(50)
+    let wins = 0
+    let t = s
+    const n = 6000
+    for (let i = 0; i < n; i++) {
+      const r = resolveBattle(p, [lowest], t)
+      t = r.game
+      if (r.outcome === 'win') wins++
+    }
+    expect(wins / n).toBeCloseTo(winChanceByPower(1) + COMBAT.ratingBonus[1]!, 1) // 0.5 − 0.25
+    expect(ESCAPE_CHOICE_TEXT).toBe('设法脱身')
+  })
+
+  describe('逃跑成功的结算（不论主动还是自动）', () => {
+    const mid = (luck: number): GameState => ({ ...withRealm(newGame('esc-apply'), realmAt('lianti', 2, 200)), luck })
+
+    it('运 −5，最低到 0；没有修为、没有战利品、不扣修为、不养伤，战斗本身不耗时', () => {
+      const loot = { name: '赤焰内丹', kind: '内丹', description: '隐隐发烫' }
+      const p = plan({ hasLoot: true, lootGrade: 'lianti', offset: 1, tier: 'stronger' })
+      for (const [luck, left, cost] of [[50, 45, 5], [5, 0, 5], [3, 0, 3], [0, 0, 0]] as const) {
+        const before = mid(luck)
+        const { game, events } = applyBattleResult(before, p, 'escape', loot)
+        expect(game.luck).toBe(left)
+        expect(game.realm).toEqual(before.realm) // 修为不变
+        expect(game.inventory).toEqual([]) // 没有战利品
+        expect(game.time).toEqual(before.time) // 不推进时间
+        expect(game.status).toBe(before.status)
+        expect(game.rng).toBe(before.rng) // 没有额外的随机数
+        expect(events.map((e) => e.text)).toEqual([`成功脱身，运 −${cost}`])
+      }
+    })
+
+    it('不消耗疗伤次数，也不触发护身类宝物', () => {
+      const healed: GameState = { ...mid(50), buffs: { ...mid(50).buffs, healCharges: 2 } }
+      const { game } = applyBattleResult(healed, plan(), 'escape')
+      expect(game.buffs.healCharges).toBe(2)
+    })
+  })
+})
+
 describe('applyBattleResult', () => {
   // 炼体三境（需 260）：修为 200
   const mid = (): GameState => withRealm(newGame('apply'), realmAt('lianti', 2, 200))
 
-  it('胜利：时间前进 1 年，按比例给经验（0.8–1.2 倍浮动）', () => {
+  it('胜利：战斗不耗时，按比例给经验（0.8–1.2 倍浮动）', () => {
     const { game, events } = applyBattleResult(mid(), plan(), 'win')
     // 经验 = 260 × 0.2 × (0.8–1.2) = 41.6–62.4；200 + 经验可能晋升到下一小境界
-    expect(game.time.year).toBe(1)
+    expect(game.time).toEqual(mid().time)
     expect(game.rng).not.toBe(mid().rng)
     expect(events[0]!.text).toMatch(/^战斗胜利，修为 \+\d+$/)
     const gained = Number(/\+(\d+)/.exec(events[0]!.text)![1])
@@ -537,9 +682,9 @@ describe('applyBattleResult', () => {
 
   it('落败：扣当前小境界 20% 的修为、不掉小境界，并养伤', () => {
     const { game, events } = applyBattleResult(mid(), plan(), 'defeat')
-    // 260 × 0.2 = 52；寿元 100 × 0.02 = 2 年养伤；加上历练 1 年
+    // 260 × 0.2 = 52；寿元 100 × 0.02 = 2 年养伤；战斗本身不耗时，只有养伤的 2 年
     expect(game.realm).toEqual(realmAt('lianti', 2, 148))
-    expect(game.time.year).toBe(1 + 2)
+    expect(game.time.year).toBe(2)
     expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 2 年')
     expect(game.status).toBe('alive')
   })
@@ -552,22 +697,28 @@ describe('applyBattleResult', () => {
   })
 
   it('养伤把寿元耗尽：坐化，年龄停在寿元', () => {
-    // 98 岁：历练 1 年到 99 岁，养伤 2 年只能走到 100 岁
+    // 98 岁：战斗不耗时，养伤 2 年走到 100 岁，正好寿元耗尽
     const g: GameState = { ...mid(), time: { year: 82, birthYear: -16 } }
     const { game, events } = applyBattleResult(g, plan(), 'defeat')
     expect(game.status).toBe('dead')
     expect(game.deathReason).toBe('寿元耗尽，坐化')
     expect(ageOf(game.time)).toBe(100)
-    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 1 年')
+    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 2 年')
     expect(events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
   })
 
-  it('历练那一年就耗尽寿元：直接坐化，不再结算奖惩', () => {
-    const g: GameState = { ...mid(), time: { year: 83, birthYear: -16 } }
-    const { game, events } = applyBattleResult(g, plan(), 'win')
-    expect(game.status).toBe('dead')
-    expect(game.realm).toEqual(mid().realm)
-    expect(events.every((e) => !e.text.startsWith('战斗胜利'))).toBe(true)
+  it('三种结果都不推进时间：胜利、逃遁都不动时间，落败只推进养伤年数；寿元只剩 1 年也不会因为战斗本身坐化', () => {
+    expect(COMBAT.yearsPerBattle).toBe(0)
+    const g: GameState = { ...mid(), time: { year: 83, birthYear: -16 } } // 99 岁，寿元 100
+    for (const outcome of ['win', 'escape'] as const) {
+      const r = applyBattleResult(g, plan(), outcome)
+      expect(r.game.time).toEqual(g.time)
+      expect(r.game.status).toBe('alive')
+    }
+    const lost = applyBattleResult({ ...g, time: { year: 70, birthYear: -16 } }, plan(), 'defeat') // 86 岁
+    expect(lost.game.time.year).toBe(70 + injuryYears(g)) // 只有养伤的 2 年
+    expect(lost.game.status).toBe('alive')
+    expect(lost.events.some((e) => e.text.includes('战斗') && e.text.includes('年'))).toBe(false)
   })
 
   it('养伤年数：寿元 2%，至少 1 年；寿命无限的境界 1000 年', () => {
@@ -583,7 +734,7 @@ describe('applyBattleResult', () => {
       realm: { realmId: 'dao', stage: 0, cultivation: 1000, daoSteps: 9 },
       daoStepStartYear: 100 - 999_999 + 100,
     }
-    // 这一步已经走了 999_899 年，历练 1 年后剩 100 年，养伤 1000 年只能走 100 年，随即回档
+    // 这一步已经走了 999_899 年，只剩 100 年，战斗不耗时，养伤 1000 年只能走 100 年，随即回档
     const { game, events } = applyBattleResult(g, plan(), 'defeat')
     expect(game.realm).toEqual(realmAt('shen', 0, 0))
     expect(game.daoStepStartYear).toBeUndefined()
@@ -678,8 +829,8 @@ describe('战利品', () => {
   it('胜利且有战利品：进行囊，带编号和获得年份，并加事件', () => {
     const { game, events } = applyBattleResult(mid(), plan({ hasLoot: true, lootGrade: 'xingchen' }), 'win', loot)
     expect(game.inventory).toHaveLength(1)
-    expect(game.inventory[0]).toMatchObject({ ...loot, obtainedYear: 1, grade: 'xingchen' })
-    expect(game.inventory[0]!.id).toMatch(/^item-1-/)
+    expect(game.inventory[0]).toMatchObject({ ...loot, obtainedYear: 0, grade: 'xingchen' })
+    expect(game.inventory[0]!.id).toMatch(/^item-0-/) // 战斗不耗时，获得年份就是战斗时的年份
     expect(events.map((e) => e.text)).toContain('获得战利品：赤焰内丹（星辰境·材料）')
   })
 

@@ -100,7 +100,7 @@ describe('战利品的类别与效果', () => {
     )
   })
 
-  it('胜利时战利品带上类别和效果；落败仍拿不到', () => {
+  it('胜利时战利品带上类别和效果；逃遁和落败仍拿不到', () => {
     const loot = { name: '赤焰内丹', kind: '内丹', description: '隐隐发烫' }
     const p = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'consumable', lootEffect: 'breakthrough' })
     const won = applyBattleResult(mid(), p, 'win', loot)
@@ -114,6 +114,7 @@ describe('战利品的类别与效果', () => {
       compatibility: 0.7,
     })
     expect(applyBattleResult(mid(), p, 'defeat', loot).game.inventory).toEqual([])
+    expect(applyBattleResult(mid(), p, 'escape', loot).game.inventory).toEqual([])
   })
 })
 
@@ -195,6 +196,7 @@ describe('战斗实物：combatExp 与 combatGuard', () => {
     const all = [art('combatWin', { name: '赤焰符' }), art('combatExp', { name: '金丝囊' }), art('combatGuard')]
     expect(activeArtifacts(all, 'win').map((i) => i.name)).toEqual(['赤焰符', '金丝囊'])
     expect(activeArtifacts(all, 'defeat').map((i) => i.name)).toEqual(['赤焰符', '玄龟甲'])
+    expect(activeArtifacts(all, 'escape').map((i) => i.name)).toEqual(['赤焰符'])
     expect(artifactsPromptText([], 'win')).toBe('（无）')
     expect(artifactsPromptText([art('combatGuard')], 'win')).toBe('（无）')
     expect(artifactsPromptText([art('combatGuard')], 'defeat')).toBe('玄龟甲：落败时护住修为')
@@ -205,10 +207,10 @@ describe('战斗实物：combatExp 与 combatGuard', () => {
 describe('疗伤次数', () => {
   const healed = (n: number): GameState => ({ ...mid(), buffs: { breakthroughBonus: 0, healCharges: n } })
 
-  it('落败时消耗一次，免于养伤：只花历练的 1 年', () => {
+  it('落败时消耗一次，免于养伤：时间不动（战斗本身不耗时）', () => {
     const { game, events } = applyBattleResult(healed(2), plan(), 'defeat')
     expect(game.buffs.healCharges).toBe(1)
-    expect(game.time.year).toBe(1)
+    expect(game.time).toEqual(healed(2).time)
     expect(game.realm.cultivation).toBe(148) // 修为照扣
     expect(text(events)).toContain('疗伤丹药生效，免于养伤')
     expect(text(events).some((t) => t.includes('养伤 '))).toBe(false)
@@ -216,13 +218,14 @@ describe('疗伤次数', () => {
 
   it('没有落败就不消耗', () => {
     expect(applyBattleResult(healed(1), plan(), 'win').game.buffs.healCharges).toBe(1)
+    expect(applyBattleResult(healed(1), plan(), 'escape').game.buffs.healCharges).toBe(1)
   })
 
   it('免于养伤能避免养伤导致的坐化', () => {
     const old: GameState = { ...healed(1), time: { year: 82, birthYear: -16 } } // 98 岁
     const r = applyBattleResult(old, plan(), 'defeat')
     expect(r.game.status).toBe('alive')
-    expect(ageOf(r.game.time)).toBe(99)
+    expect(ageOf(r.game.time)).toBe(98) // 战斗不耗时，免于养伤后年龄不变
     expect(applyBattleResult({ ...old, buffs: { breakthroughBonus: 0, healCharges: 0 } }, plan(), 'defeat').game.status).toBe('dead')
   })
 
@@ -230,6 +233,6 @@ describe('疗伤次数', () => {
     const r = applyBattleResult(healed(1), plan(), 'defeat', undefined, [art('combatGuard')])
     expect(r.game.realm.cultivation).toBe(200)
     expect(r.game.buffs.healCharges).toBe(0)
-    expect(r.game.time.year).toBe(1)
+    expect(r.game.time).toEqual(healed(1).time)
   })
 })

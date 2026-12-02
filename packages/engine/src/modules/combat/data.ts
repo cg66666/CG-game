@@ -49,6 +49,20 @@ export const COMBAT = {
    */
   ratingBonus: { 4: 0.15, 3: 0.05, 2: -0.1, 1: -0.25 } as Record<number, number>,
   minWinChance: 0.05,
+  /**
+   * 逃跑（草稿）：战斗结果里有「成功逃遁」，出现方式两种——
+   * 玩家在抉择时主动选「设法脱身」：成功率 = clamp(activeBase + 运 / 250, activeMin, activeMax)（运 50 时 60%），成功则战斗立刻结束，失败按选了评级最低的选项处理；
+   * 最终掷骰输了以后自动逃掉：几率 = clamp(运 × autoOnLossPerLuck, 0, autoOnLossMax)（运 50 时 25%）。
+   * 逃跑成功（不论主动还是自动）没有修为、没有战利品、不扣修为、不养伤，只扣运 luckCost（最低到 0）；和胜利、落败一样，战斗本身不耗时（yearsPerBattle 为 0）。
+   */
+  escape: {
+    activeBase: 0.4,
+    activeMin: 0.2,
+    activeMax: 0.9,
+    autoOnLossPerLuck: 1 / 200,
+    autoOnLossMax: 0.5,
+    luckCost: 5,
+  },
   /** 胜率上限（草稿）：原来是 0.95，现在战力碾压时可以到 100% */
   maxWinChance: 1,
   /**
@@ -75,8 +89,8 @@ export const COMBAT = {
   injuryLifespanRatio: 0.02,
   /** 寿命无限的境界养伤年数 */
   injuryYearsInfinite: 1000,
-  /** 每次外出历练花的年数 */
-  yearsPerBattle: 1,
+  /** 战斗本身花的年数（草稿）：现在是 0，战斗基本不耗时，胜利、逃遁、落败都不因为战斗本身推进时间；落败的养伤年数（injuryLifespanRatio）是落败的惩罚，另算 */
+  yearsPerBattle: 0,
 }
 
 /** 某个偏移对应的胜利经验比例：超出表的取最近一档 */

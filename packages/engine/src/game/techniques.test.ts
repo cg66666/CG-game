@@ -303,7 +303,7 @@ describe('打坐、游历、战斗中的修炼', () => {
 
   it('战斗结算（含养伤）不修炼', () => {
     const g = withTech([tech()], { ...newGame('fight'), realm: { realmId: 'lianti', stage: 2, cultivation: 200 } })
-    for (const outcome of ['win', 'defeat'] as const) {
+    for (const outcome of ['win', 'defeat', 'escape'] as const) {
       const plan: BattlePlan = { offset: 0, tier: 'equal', enemyRealm: g.realm, enemyPower: 100, kind: '妖兽', terrain: '山林', element: '火', choices: [], hasLoot: false }
       const r = applyBattleResult(g, plan, outcome)
       expect(techOf(r.game)).toMatchObject({ level: 0, exp: 0, mounted: true })

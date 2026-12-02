@@ -77,6 +77,8 @@ export interface CombatChoiceUi {
   totalSeconds: number | null
   /** 玩家选了第几项（由界面调用 answerChoice） */
   resolve: (index: number) => void
+  /** 玩家选了代码固定加的「设法脱身（逃跑）」（由界面调用 chooseEscape）；成不成功由战斗流程掷骰 */
+  escape: () => void
 }
 
 export interface CombatUi {
@@ -160,6 +162,8 @@ interface GameStore {
   setPendingEvent: (e: TravelEvent | null) => void
   /** 玩家选了抉择的第几项 */
   answerChoice: (index: number) => void
+  /** 玩家选了「设法脱身（逃跑）」 */
+  chooseEscape: () => void
 }
 
 const toEntries = (events: GameEvent[]): NarrativeEntry[] => events.map((e) => entry(e.kind === 'narration' ? 'narration' : 'system', e.text))
@@ -232,6 +236,7 @@ export const useGameStore = create<GameStore>()(
         patchMapDetail: (fn) => set((s) => ({ mapDetail: fn(s.mapDetail) })),
         setPendingEvent: (pendingEvent) => set({ pendingEvent }),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
+        chooseEscape: () => get().combat?.choice?.escape(),
       }
     },
     {
