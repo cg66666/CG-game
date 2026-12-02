@@ -131,7 +131,7 @@ export function gainExperience(
   state: RealmState,
   amount: number,
 ): { state: RealmState; stagesGained: number; phase: RealmPhase } {
-  if (!(amount >= 0)) throw new Error('经验必须是非负数')
+  if (!(amount >= 0)) throw new Error('修为必须是非负数')
   const after = settleStages({ ...state, cultivation: state.cultivation + amount })
   return { state: after, stagesGained: after.stage - state.stage, phase: realmPhase(after) }
 }

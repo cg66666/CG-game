@@ -11,8 +11,8 @@
 // - 两种类型：
 //   * 被动型：和实物一样挂在模块上（实战 / 打坐），按概率触发，概率 = 实物的触发概率 × 层系数。
 //     主角大境界序号 − 功法品级序号 ≥ passiveInvalidGap 就失效。
-//   * 属性型：常驻加属性，加成 = 品级大境界第一个小境界的基础值 × attrRatio × 层系数，永不失效。
-import { realmFloorPower, ATTR_EFFECTS, type AttrKey } from './attributes'
+//   * 属性型：常驻加战力，加成 = 品级大境界第一个小境界的基础值 × attrRatio × 层系数，永不失效。
+import { POWER_EFFECT, realmFloorPower } from './attributes'
 import type { ActionResult, GameEvent, GameState } from './index'
 import type { Item } from './item'
 import { ARTIFACT_MODULES, ITEMS, gradeDelta, rollArtifacts, type ArtifactEffect, type ArtifactModule } from './items'
@@ -60,11 +60,11 @@ export const TECHNIQUES = {
   maxMounted: 2,
   /** 被动型：主角大境界序号 − 品级序号 ≥ 此值就失效 */
   passiveInvalidGap: 2,
-  /** 属性型满层加成 = 品级大境界第一个小境界的基础值 × 此比例 × 层系数（属性实物是 0.15） */
-  attrRatio: 0.3,
+  /** 属性型满层加成 = 品级大境界第一个小境界的基础值 × 此比例 × 层系数（属性实物是 0.0375；原来四项属性各 0.3，按平均权重 0.25 折算成战力：0.3 × 0.25） */
+  attrRatio: 0.075,
   typeWeights: { passive: 0.5, attribute: 0.5 } satisfies Record<TechniqueType, number>,
   passiveEffectWeights: { combatWin: 0.3, combatExp: 0.3, combatGuard: 0.2, meditationExp: 0.2 } as Partial<Record<ArtifactEffect, number>>,
-  attributeEffectWeights: { attrAtk: 0.25, attrDef: 0.25, attrAgi: 0.25, attrSpi: 0.25 } as Partial<Record<ArtifactEffect, number>>,
+  attributeEffectWeights: { attrPower: 1 } as Partial<Record<ArtifactEffect, number>>,
   /**
    * 逐年掷骰的年数上限：年数不超过它就每年各掷一次骰（精确）；
    * 超过则用二项分布 Binomial(年数, 成功率) 的正态近似（期望值加随机）一次掷出总成功次数，避免上万次循环。
@@ -80,15 +80,12 @@ export const TECHNIQUE_EFFECT_LABELS: Partial<Record<ArtifactEffect, string>> = 
   combatExp: '战斗胜利时有几率获得更多修为',
   combatGuard: '战斗落败时有几率护住修为不失',
   meditationExp: '打坐时有几率获得更多修为',
-  attrAtk: '常驻提升攻击',
-  attrDef: '常驻提升防御',
-  attrAgi: '常驻提升身法',
-  attrSpi: '常驻提升神识',
+  attrPower: '常驻提升战力',
 }
 
 /** 功法效果是被动型还是属性型：属性效果（attr*）是属性型，其余是被动型 */
 export function techniqueTypeOf(effect: ArtifactEffect | string): TechniqueType {
-  return ATTR_EFFECTS[effect as ArtifactEffect] ? 'attribute' : 'passive'
+  return effect === POWER_EFFECT ? 'attribute' : 'passive'
 }
 
 /** 按权重表抽一个键，返回 [键, 新随机数状态] */
@@ -160,12 +157,10 @@ export function techniqueTriggerChance(tech: Technique, playerRealmId: string): 
   return base * TECHNIQUES.levelFactor[tech.level]!
 }
 
-/** 属性型功法加成哪项属性、加多少；未入门或不是属性型返回 null */
-export function techniqueAttributeBonus(tech: Technique): { key: AttrKey; value: number } | null {
-  if (tech.type !== 'attribute' || tech.level <= 0) return null
-  const key = ATTR_EFFECTS[tech.effect]
-  if (!key) return null
-  return { key, value: realmFloorPower(tech.grade) * TECHNIQUES.attrRatio * TECHNIQUES.levelFactor[tech.level]! }
+/** 属性型功法加多少战力；未入门或不是属性型是 0 */
+export function techniquePowerBonus(tech: Technique): number {
+  if (tech.type !== 'attribute' || tech.level <= 0 || tech.effect !== POWER_EFFECT) return 0
+  return realmFloorPower(tech.grade) * TECHNIQUES.attrRatio * TECHNIQUES.levelFactor[tech.level]!
 }
 
 /** 已挂载的功法数 */
@@ -263,7 +258,7 @@ export function trainTechniques(game: GameState, years: number): ActionResult {
         ups.push(`《${cur.name}》修炼至${techniqueLevelName(cur)}`)
       }
     }
-    if (gained > 0) events.push({ kind: 'system', text: `《${cur.name}》参悟有得，经验 +${gained}` })
+    if (gained > 0) events.push({ kind: 'system', text: `《${cur.name}》参悟有得，参悟 +${gained}` })
     for (const text of ups) events.push({ kind: 'system', text })
     if (cur.level >= 4) {
       cur.mounted = false

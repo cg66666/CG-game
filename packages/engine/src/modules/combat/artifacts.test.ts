@@ -66,17 +66,17 @@ describe('战利品的类别与效果', () => {
         // 功法是实物里的一种：category 仍是 artifact，具体效果和适合度另外存
         technique++
         expect(p.lootCategory).toBe('artifact')
-        expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrAtk', 'attrDef', 'attrAgi', 'attrSpi']).toContain(p.lootTechniqueEffect)
+        expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrPower']).toContain(p.lootTechniqueEffect)
         expect(p.lootCompatibility).toBeGreaterThanOrEqual(0.2)
         expect(p.lootCompatibility).toBeLessThanOrEqual(0.9)
       } else {
         expect(p.lootTechniqueEffect).toBeUndefined()
         expect(p.lootCompatibility).toBeUndefined()
-        expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrAtk', 'attrDef', 'attrAgi', 'attrSpi']).toContain(p.lootEffect)
+        expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrPower']).toContain(p.lootEffect)
       }
     }
     expect(effects.has('socialFavor')).toBe(false) // 交友模块接入前不掉
-    expect(effects.size).toBe(12) // 3 种消耗品效果 + 4 种触发实物 + 4 种属性实物 + 功法
+    expect(effects.size).toBe(9) // 3 种消耗品效果 + 4 种触发实物 + 1 种战力实物 + 功法
     // 消耗品 0.6；功法 0.4 × 0.15 = 0.06
     expect(consumable / withLoot).toBeGreaterThan(0.55)
     expect(consumable / withLoot).toBeLessThan(0.65)
@@ -93,8 +93,8 @@ describe('战利品的类别与效果', () => {
       lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'combatWin', lootCompatibility: 0.6 })),
     ).toBe('有，品级：星辰境，类别：实物·功法（被动型），效果：战斗中有几率提高胜率')
     expect(
-      lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrAtk', lootCompatibility: 0.6 })),
-    ).toBe('有，品级：星辰境，类别：实物·功法（属性型），效果：常驻提升攻击')
+      lootPromptText(plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrPower', lootCompatibility: 0.6 })),
+    ).toBe('有，品级：星辰境，类别：实物·功法（属性型），效果：常驻提升战力')
     expect(lootPromptText(plan({ hasLoot: true, lootGrade: 'lianti', lootCategory: 'consumable', lootEffect: 'heal' }))).toBe(
       '有，品级：炼体境，类别：消耗品，效果：服用后下一次落败不必养伤',
     )
@@ -106,11 +106,11 @@ describe('战利品的类别与效果', () => {
     const won = applyBattleResult(mid(), p, 'win', loot)
     expect(won.game.inventory[0]).toMatchObject({ ...loot, grade: 'xingchen', category: 'consumable', effect: 'breakthrough' })
     // 掉出功法：带上具体效果和适合度
-    const tp = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrDef', lootCompatibility: 0.7 })
+    const tp = plan({ hasLoot: true, lootGrade: 'xingchen', lootCategory: 'artifact', lootEffect: 'technique', lootTechniqueEffect: 'attrPower', lootCompatibility: 0.7 })
     expect(applyBattleResult(mid(), tp, 'win', loot).game.inventory[0]).toMatchObject({
       category: 'artifact',
       effect: 'technique',
-      techniqueEffect: 'attrDef',
+      techniqueEffect: 'attrPower',
       compatibility: 0.7,
     })
     expect(applyBattleResult(mid(), p, 'defeat', loot).game.inventory).toEqual([])
@@ -120,7 +120,7 @@ describe('战利品的类别与效果', () => {
 
 describe('战斗实物：combatWin', () => {
   const g = newGame('win') // 主角战力 100
-  const base = winChanceByPower(1) // 战力相当时约 0.636
+  const base = winChanceByPower(1) // 战力相当、同大境界：正好 0.5
   const rate = (p: BattlePlan, answers: number[], triggered: Item[]) => {
     let state = g
     let wins = 0
@@ -133,21 +133,21 @@ describe('战斗实物：combatWin', () => {
     return wins / n
   }
 
-  it('没有抉择：战力胜率 + 0.15 每件，叠加，上限 0.95', () => {
+  it('没有抉择：战力胜率 + 0.15 每件，叠加，上限 1', () => {
     const p = plan() // 战力相当
     expect(rate(p, [], [])).toBeCloseTo(base, 1)
     expect(rate(p, [], [art('combatWin')])).toBeCloseTo(base + 0.15, 1)
     expect(rate(p, [], [art('combatWin'), art('combatWin', { id: 'x' })])).toBeCloseTo(base + 0.3, 1)
     const many = Array.from({ length: 10 }, (_, i) => art('combatWin', { id: `m${i}` }))
-    expect(rate(p, [], many)).toBeCloseTo(0.95, 1)
+    expect(rate(p, [], many)).toBe(1)
   })
 
-  it('有选错：加成算进公式，仍受 [0.05, 0.95] 约束', () => {
+  it('有选错：加成算进公式，仍受 [0.05, 1] 约束', () => {
     const p = plan({ choices: [freeChoice, freeChoice] })
     expect(rate(p, [4, 1], [])).toBeCloseTo(base - 0.1, 1)
     expect(rate(p, [4, 1], [art('combatWin')])).toBeCloseTo(base + 0.05, 1)
     const many = Array.from({ length: 10 }, (_, i) => art('combatWin', { id: `m${i}` }))
-    expect(rate(p, [4, 1], many)).toBeCloseTo(0.95, 1)
+    expect(rate(p, [4, 1], many)).toBe(1)
   })
 
   it('对手战力更高且全对：胜利概率 0.5 + 0.15；不会落败', () => {

@@ -1,5 +1,6 @@
 // 战斗事件的风险与收益推测：按双方战力比和偏移给出档位，再有一定概率偏一档，所以只是推测。
-import { combatPower, playerAttributes, type GameState } from '../../game'
+import { playerPower, type GameState } from '../../game'
+import { realmGap, winChanceByPower } from '../realm'
 import { nextRandom } from '../../random'
 import type { BattlePlan } from '../combat'
 import { TRAVEL_EVENTS } from './data'
@@ -17,14 +18,12 @@ export interface TravelEstimate {
   reward: EstimateLevel
 }
 
-/** 真实的风险档（0 低 / 1 中 / 2 高 / 3 极高）：按双方战力比分档，再按偏移定下限 */
+/** 真实的风险档（0 无 / 1 低 / 2 中 / 3 高 / 4 极高）：按「战力对比胜率」p（含大境界除法，不含抉择和宝物加成）分档；p ≥ 1 是「无」（直接胜利） */
 export function riskLevelOf(game: GameState, plan: BattlePlan): number {
-  const ratio = combatPower(playerAttributes(game).total) / plan.enemyPower
+  const p = winChanceByPower(playerPower(game) / plan.enemyPower, realmGap(game.realm, plan.enemyRealm))
   const levels = TRAVEL_EVENTS.riskLevels
-  let level = levels.findIndex((l) => ratio >= l.minRatio)
-  if (level < 0) level = levels.length - 1
-  for (const f of TRAVEL_EVENTS.riskFloorByOffset) if (plan.offset >= f.offset) level = Math.max(level, f.level)
-  return level
+  const level = levels.findIndex((l) => p >= l.minChance)
+  return level < 0 ? levels.length - 1 : level
 }
 
 /** 真实的收益档（0 寻常 / 1 可观 / 2 丰厚）：按偏移定基础档，有战利品再升一档 */

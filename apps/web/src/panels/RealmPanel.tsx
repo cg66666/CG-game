@@ -6,7 +6,6 @@ import {
   ATTRIBUTES,
   attributeSourceText,
   breakthroughChance,
-  combatPower,
   formatRealm,
   playerAttributes,
   realmPhase,
@@ -57,7 +56,7 @@ function AttributeRow({ entry }: { entry: AttributeEntry }) {
           {entry.name}
           {!entry.inPower && <span className="rounded-sm border border-line px-1 text-[10px] leading-4">不计战力</span>}
         </span>
-        <span className="text-ink" data-testid={`attr-${entry.id}`}>
+        <span className="text-ink" data-testid={entry.id === 'power' ? 'combat-power' : `attr-${entry.id}`}>
           {formatNumber(entry.total)}
           {entry.bonus > 0 && <span className="text-gold">（+{formatNumber(Math.round(entry.bonus))}）</span>}
         </span>
@@ -155,10 +154,7 @@ export function RealmPanel() {
             <AttributeRow key={e.id} entry={e} />
           ))}
         </div>
-        <div className="text-xs text-ink-soft">
-          战力 <span className="text-ink" data-testid="combat-power">{formatNumber(combatPower(attrs.total))}</span>
-          <span className="ml-1">（{notInPower}不计入战力）</span>
-        </div>
+        <div className="text-xs text-ink-soft">（{notInPower}不计入战力）</div>
       </section>
 
       <section aria-label="打坐" className="flex flex-col gap-2">
@@ -217,7 +213,7 @@ export function RealmPanel() {
 
       <details className="rounded-sm border border-dashed border-line px-3 py-2">
         <summary className="cursor-pointer text-xs leading-relaxed text-ink-soft">
-          调试：外部经验（战斗、奇遇接入前临时使用）
+          调试：外部修为（战斗、奇遇接入前临时使用）
         </summary>
         <form
           className="mt-3 flex gap-2"
@@ -230,13 +226,13 @@ export function RealmPanel() {
             type="number"
             min={1}
             inputMode="numeric"
-            aria-label="经验数值"
+            aria-label="修为数值"
             value={expText}
             onChange={(e) => setExpText(e.target.value)}
             className="min-h-11 min-w-0 flex-1 rounded-sm border border-line bg-paper px-3 text-base text-ink focus:border-gold focus:outline-none"
           />
           <button type="submit" className={BTN} disabled={dead || inCombat || !expValid}>
-            获得经验
+            获得修为
           </button>
         </form>
       </details>

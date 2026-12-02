@@ -5,7 +5,7 @@ import { acceptEvent, avoidEvent } from './flow'
 const WRAP =
   'shrink-0 border-t border-line bg-paper-2 pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-3 pl-[max(1rem,env(safe-area-inset-left))] md:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
 
-const RISK_STYLE = ['text-ink', 'text-gold', 'text-cinnabar', 'text-cinnabar font-semibold']
+const RISK_STYLE = ['text-ink-soft', 'text-ink', 'text-gold', 'text-cinnabar', 'text-cinnabar font-semibold']
 const REWARD_STYLE = ['text-ink-soft', 'text-ink', 'text-gold']
 
 /** 游历途中遇到可避免的事件：替换行动区，写出风险和收益的推测，让玩家选「前去一探」或「绕道而行」 */

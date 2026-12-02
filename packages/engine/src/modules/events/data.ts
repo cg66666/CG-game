@@ -45,38 +45,61 @@ export const EVENT_TABLE: Record<EventType, EventTypeDef> = {
 // ---- 游历中的非交互小事件与「运」【草稿，作者可改】 ----
 //
 // 游历逐年有几率发生一件不需要主角选择的小事，由 AI 自由发挥写成一段经历（提示词 prompts/incident.md）；结果由代码定好：大部分是好事，少部分是小挫折。
-// 人物属性「运」和它挂钩：运越高越容易发生；每触发一次降低运（不论好坏）。运以后怎么提升，作者再补充。运不计入战力。
+// 人物属性「运」和它挂钩：运越高越容易发生；每触发一次降低运，按收获不同扣不同的运（见 INCIDENT_RESULTS 的 luckCost）。运以后怎么提升，作者再补充。运不计入战力。
 
 export const INCIDENTS = {
   /** 运为 50 时，游历每年触发非交互小事件的概率；实际概率 = clamp(baseChancePerYear × 运 / 50, 0, maxChancePerYear)，运为 0 时不再触发 */
   baseChancePerYear: 0.25,
   maxChancePerYear: 0.5,
-  /** 每触发一次，运减多少（不论好坏），最低到 LUCK.min */
-  luckCostPerIncident: 3,
-  /** 好事的比例 */
+  /** 好事的比例（其余是小挫折）；好事和小挫折里各结果的权重、扣运都在 INCIDENT_RESULTS */
   goodRatio: 0.8,
-  goodWeights: { exp: 0.45, breakthrough: 0.2, heal: 0.15, technique: 0.2 },
-  badWeights: { expLoss: 0.5, delay: 0.5 },
   /** 好事·修为：当前小境界所需修为 × 此比例，算外部经验（可以越过临破） */
   expRatio: 0.1,
   /** 好事·突破：下次突破成功率加这么多，加进 buffs.breakthroughBonus */
   breakthroughBonus: 0.03,
   /** 好事·功法感悟：随机一部挂载中、未圆满的功法经验 +这么多；没有挂载的改成修为 */
   techniqueExp: 2,
+  /** 好事·实物：品级比主角当前大境界高一个的概率（其余同大境界；超出创世时取创世） */
+  itemHigherGradeChance: 0.05,
+  /** 好事·属性淬炼：战力永久提升 当前大境界第一个小境界的基础值 × 此比例（至少 1） */
+  powerBonusRatio: 0.01,
   /** 小挫折·修为：损失当前小境界所需修为 × 此比例，最低到 0，不掉小境界 */
   expLossRatio: 0.05,
   /** 小挫折·耽搁：多花这么多年（走公共时间推进，会检查寿元和道境步时） */
   delayYears: 1,
 }
 
-export type IncidentResult = 'exp' | 'breakthrough' | 'heal' | 'technique' | 'expLoss' | 'delay'
+export type IncidentResult = 'exp' | 'breakthrough' | 'heal' | 'technique' | 'item' | 'attr' | 'expLoss' | 'delay'
 
-/** 每种结果：好坏、给 AI 的结果一句话（outcome）、事件里的汇总文字；{n} {name} 由代码填 */
-export const INCIDENT_RESULTS: Record<IncidentResult, { kind: 'good' | 'bad'; outcome: string; summary: string }> = {
-  exp: { kind: 'good', outcome: '偶有所悟，修为小涨', summary: '途中偶得机缘，修为 +{n}' },
-  breakthrough: { kind: 'good', outcome: '心境通透，于突破有益', summary: '心境通透，下次突破成功率 +{n}%' },
-  heal: { kind: 'good', outcome: '得一剂疗伤良方', summary: '得疗伤良方，疗伤 +1' },
-  technique: { kind: 'good', outcome: '对《{name}》忽有所悟', summary: '《{name}》感悟 +{n}' },
-  expLoss: { kind: 'bad', outcome: '气机紊乱，修为稍损', summary: '途中气机紊乱，修为 -{n}' },
-  delay: { kind: 'bad', outcome: '误入歧路，耽搁了时日', summary: '误入歧路，耽搁 {n} 年' },
+/** 一种结果的定义 */
+export interface IncidentResultDef {
+  kind: 'good' | 'bad'
+  /** 权重：好事、小挫折各自在内部按权重抽（权重不必合计为 1） */
+  weight: number
+  /**
+   * 每触发一次扣多少运（最低扣到 LUCK.min）：不同收获扣不同的运。实物按品级分两档（同大境界 / 高一个大境界），其余是固定数。
+   */
+  luckCost: number | { sameGrade: number; higherGrade: number }
+  /** 给 AI 的结果一句话；{n} {name} {kind} 由代码填 */
+  outcome: string
+  /** 事件里的汇总文字（代码会在后面补上「（运 −N）」）；{n} {name} {grade} {kind} 由代码填 */
+  summary: string
+}
+
+/** 每种结果：好坏、权重、扣运、给 AI 的结果一句话、事件里的汇总文字；作者可以直接改这张表 */
+export const INCIDENT_RESULTS: Record<IncidentResult, IncidentResultDef> = {
+  exp: { kind: 'good', weight: 0.33, luckCost: 3, outcome: '偶有所悟，修为小涨', summary: '途中偶得机缘，修为 +{n}' },
+  technique: { kind: 'good', weight: 0.12, luckCost: 3, outcome: '对《{name}》忽有所悟', summary: '《{name}》感悟 +{n}' },
+  heal: { kind: 'good', weight: 0.08, luckCost: 2, outcome: '得一剂疗伤良方', summary: '得疗伤良方，疗伤 +1' },
+  breakthrough: { kind: 'good', weight: 0.12, luckCost: 4, outcome: '心境通透，于突破有益', summary: '心境通透，下次突破成功率 +{n}%' },
+  item: {
+    kind: 'good',
+    weight: 0.2,
+    luckCost: { sameGrade: 6, higherGrade: 10 },
+    outcome: '拾得一件「{name}」（{kind}）',
+    summary: '游历拾得：{name}（{grade}·{kind}）',
+  },
+  attr: { kind: 'good', weight: 0.15, luckCost: 8, outcome: '筋骨淬炼，战力小有精进', summary: '机缘淬炼，战力 +{n}（永久）' },
+  expLoss: { kind: 'bad', weight: 0.5, luckCost: 1, outcome: '气机紊乱，修为稍损', summary: '途中气机紊乱，修为 -{n}' },
+  delay: { kind: 'bad', weight: 0.5, luckCost: 1, outcome: '误入歧路，耽搁了时日', summary: '误入歧路，耽搁 {n} 年' },
 }

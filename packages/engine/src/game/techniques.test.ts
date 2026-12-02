@@ -15,7 +15,7 @@ import {
   rollTechniquePassives,
   rollTechniqueTraits,
   setTechniqueMounted,
-  techniqueAttributeBonus,
+  techniquePowerBonus,
   techniqueSuccessRate,
   techniqueTriggerChance,
   trainTechniques,
@@ -100,19 +100,19 @@ describe('适合度与掉落', () => {
         passive++
         expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp']).toContain(t.effect)
       } else {
-        expect(['attrAtk', 'attrDef', 'attrAgi', 'attrSpi']).toContain(t.effect)
+        expect(t.effect).toBe('attrPower')
       }
     }
     expect(passive / n).toBeGreaterThan(0.47)
     expect(passive / n).toBeLessThan(0.53)
-    // 被动型 0.5 × {0.3, 0.3, 0.2, 0.2}；属性型 0.5 × 0.25
+    // 被动型 0.5 × {0.3, 0.3, 0.2, 0.2}；属性型 0.5 × 1（四项属性已合并成一种战力功法）
     const frac = (k: string) => (effects[k] ?? 0) / n
     expect(frac('combatWin')).toBeGreaterThan(0.13)
     expect(frac('combatWin')).toBeLessThan(0.17)
     expect(frac('meditationExp')).toBeGreaterThan(0.08)
     expect(frac('meditationExp')).toBeLessThan(0.12)
-    expect(frac('attrAtk')).toBeGreaterThan(0.105)
-    expect(frac('attrAtk')).toBeLessThan(0.145)
+    expect(frac('attrPower')).toBeGreaterThan(0.47)
+    expect(frac('attrPower')).toBeLessThan(0.53)
   })
 
   it('消耗品权重不变；实物权重里功法占 0.15，合计仍为 1（功法约占战利品的 6%）', () => {
@@ -169,7 +169,7 @@ describe('参悟与挂载', () => {
     ])
     expect(r.events[0]!.text).toContain('《烈阳诀》')
     // 属性效果的功法是属性型
-    const attr = learnTechnique({ ...g, inventory: [techItem({ techniqueEffect: 'attrDef' })] }, 'ti1')
+    const attr = learnTechnique({ ...g, inventory: [techItem({ techniqueEffect: 'attrPower' })] }, 'ti1')
     expect(attr.game.techniques[0]!.type).toBe('attribute')
   })
 
@@ -202,7 +202,7 @@ describe('trainTechniques 逐年修炼', () => {
   it('成功率 100% 时每年 +1 经验；够了升层，事件写经验与层名', () => {
     const r = trainTechniques(withTech([tech()]), 10)
     expect(techOf(r.game)).toMatchObject({ level: 1, exp: 0 })
-    expect(r.events.map((e) => e.text)).toEqual(['《青木诀》参悟有得，经验 +10', '《青木诀》修炼至入门'])
+    expect(r.events.map((e) => e.text)).toEqual(['《青木诀》参悟有得，参悟 +10', '《青木诀》修炼至入门'])
   })
 
   it('没挂载、年数为 0 都不修炼，也不动随机数', () => {
@@ -312,26 +312,24 @@ describe('打坐、游历、战斗中的修炼', () => {
 })
 
 describe('属性型功法', () => {
-  it('按层加成：基础值 × 0.3 × 层系数；未入门没有加成；与是否挂载无关', () => {
+  it('按层加成：基础值 × 0.075（原来 0.3 × 平均权重 0.25）× 层系数，直接加战力；未入门没有加成；与是否挂载无关', () => {
     const bonusAt = (level: Technique['level'], over: Partial<Technique> = {}) =>
-      playerAttributes(withTech([tech({ type: 'attribute', effect: 'attrAtk', level, mounted: false, ...over })])).bonus
-    expect(bonusAt(0).atk).toBe(0)
-    // 炼体第一个小境界基础值 100：100 × 0.3 = 30
-    expect(bonusAt(1).atk).toBeCloseTo(15)
-    expect(bonusAt(2).atk).toBeCloseTo(21)
-    expect(bonusAt(3).atk).toBeCloseTo(25.5)
-    expect(bonusAt(4).atk).toBeCloseTo(30)
-    expect(bonusAt(4).def).toBe(0)
+      playerAttributes(withTech([tech({ type: 'attribute', effect: 'attrPower', level, mounted: false, ...over })])).bonus
+    expect(bonusAt(0)).toBe(0)
+    // 炼体第一个小境界基础值 100：100 × 0.075 = 7.5
+    expect(bonusAt(1)).toBeCloseTo(3.75)
+    expect(bonusAt(2)).toBeCloseTo(5.25)
+    expect(bonusAt(3)).toBeCloseTo(6.375)
+    expect(bonusAt(4)).toBeCloseTo(7.5)
     // 星辰境（400）的功法
-    expect(bonusAt(4, { grade: 'xingchen' }).atk).toBeCloseTo(120)
-    expect(bonusAt(4, { effect: 'attrSpi' }).spi).toBeCloseTo(30)
+    expect(bonusAt(4, { grade: 'xingchen' })).toBeCloseTo(30)
   })
 
   it('永不失效：主角远高于品级也照样有加成', () => {
-    const t = tech({ type: 'attribute', effect: 'attrDef', level: 4, mounted: false })
+    const t = tech({ type: 'attribute', effect: 'attrPower', level: 4, mounted: false })
     expect(isTechniqueExpired(t, 'tianren')).toBe(false)
-    expect(techniqueAttributeBonus(t)?.value).toBeCloseTo(30)
-    expect(playerAttributes(atRealm('tianren', withTech([t]))).bonus.def).toBeCloseTo(30)
+    expect(techniquePowerBonus(t)).toBeCloseTo(7.5)
+    expect(playerAttributes(atRealm('tianren', withTech([t]))).bonus).toBeCloseTo(7.5)
   })
 })
 
@@ -347,7 +345,7 @@ describe('被动型功法', () => {
     expect(at(4, 'tianren')).toBeCloseTo(0.5) // 0.2 + 0.1 × 3
     expect(at(4, 'chuangshi')).toBeCloseTo(0.8) // 上限
     // 属性型不触发
-    expect(techniqueTriggerChance(tech({ type: 'attribute', effect: 'attrAtk', level: 4 }), 'lianti')).toBe(0)
+    expect(techniqueTriggerChance(tech({ type: 'attribute', effect: 'attrPower', level: 4 }), 'lianti')).toBe(0)
   })
 
   it('品级比主角低两个大境界及以上失效；差一个还有效（按同品级算）；与挂载无关', () => {
@@ -407,8 +405,8 @@ describe('被动型功法', () => {
 
 describe('未参悟的功法物品', () => {
   it('留在行囊里不触发、不加属性、不算失效', () => {
-    const g: GameState = { ...newGame('unlearned'), inventory: [techItem({ techniqueEffect: 'attrAtk' }), techItem({ id: 'ti2', techniqueEffect: 'combatWin', grade: 'chuangshi' })] }
-    expect(playerAttributes(g).bonus).toEqual({ atk: 0, def: 0, agi: 0, spi: 0 })
+    const g: GameState = { ...newGame('unlearned'), inventory: [techItem({ techniqueEffect: 'attrPower' }), techItem({ id: 'ti2', techniqueEffect: 'combatWin', grade: 'chuangshi' })] }
+    expect(playerAttributes(g).bonus).toBe(0)
     expect(rollPassives(g, 'combat').triggered).toEqual([])
     expect(rollPassives(g, 'combat').game).toBe(g)
     expect(artifactTriggerChance(g.inventory[1]!, 'lianti')).toBe(0)

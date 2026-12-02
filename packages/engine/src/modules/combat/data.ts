@@ -33,7 +33,7 @@ export const COMBAT = {
   timeLimitSeconds: 30,
   /**
    * 敌人比主角高几个小境界（负数为低）的概率；可以跨进相邻的大境界，到顶或到底就停住。
-   * 胜率由主角战力与敌人战力的比值决定（见 modules/realm/attributes.ts 的 winChanceByPower），不再按强弱查表。
+   * 胜率由主角战力与敌人战力的比值决定（见 modules/realm/attributes.ts 的 winChanceByPower：基础胜率 0.5 × r，大境界不同时再做除法（除以 3^|d|）），不再按强弱查表。
    */
   offsetWeights: [
     { offset: -1, weight: 0.25 },
@@ -43,11 +43,14 @@ export const COMBAT = {
     { offset: 3, weight: 0.05 },
   ],
   /**
-   * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 各次抉择的评级加成之和 + combatWin 加成, minWinChance, 0.95)。
+   * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 各次抉择的评级加成之和 + combatWin 加成, minWinChance, maxWinChance)；
+   * 对方高 n 个大境界时，正向的评级加成（上策、中策）也除以 3^n，负向的（下策、败招）不除；战力对比胜率 ≥ 1 时不安排抉择，直接胜利。
    * 评级：4 上策、3 中策、2 下策、1 败招。
    */
   ratingBonus: { 4: 0.15, 3: 0.05, 2: -0.1, 1: -0.25 } as Record<number, number>,
   minWinChance: 0.05,
+  /** 胜率上限（草稿）：原来是 0.95，现在战力碾压时可以到 100% */
+  maxWinChance: 1,
   /** 抉择全对且敌人战力高于主角：这个概率胜利，否则成功逃遁；敌人战力不高于主角时一定胜利 */
   strongerAllCorrectWinChance: 0.5,
   /**

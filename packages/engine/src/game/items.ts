@@ -18,10 +18,7 @@ export type ArtifactEffect =
   | 'combatGuard'
   | 'meditationExp'
   | 'socialFavor'
-  | 'attrAtk'
-  | 'attrDef'
-  | 'attrAgi'
-  | 'attrSpi'
+  | 'attrPower'
 /** 功法是实物里的一种（effect = 'technique'）：具体的类型、效果、适合度见 Item.techniqueEffect / compatibility 和 techniques.ts */
 export type ItemEffect = ConsumableEffect | ArtifactEffect | 'technique'
 /** 实物挂在哪个模块上；passive 是常驻（属性实物），不需要触发 */
@@ -36,10 +33,7 @@ export const ARTIFACT_MODULES: Record<ArtifactEffect, ArtifactModule> = {
   combatGuard: 'combat',
   meditationExp: 'meditation',
   socialFavor: 'social',
-  attrAtk: 'passive',
-  attrDef: 'passive',
-  attrAgi: 'passive',
-  attrSpi: 'passive',
+  attrPower: 'passive',
 }
 
 /** 模块的显示名（交友模块还没有） */
@@ -55,10 +49,7 @@ export const EFFECT_LABELS: Record<ItemEffect, string> = {
   combatGuard: '战斗落败时有几率护住修为不失',
   meditationExp: '打坐时有几率获得更多修为',
   socialFavor: '交友时有几率更易结交（交友模块未接入）',
-  attrAtk: '常驻增加攻击',
-  attrDef: '常驻增加防御',
-  attrAgi: '常驻增加身法',
-  attrSpi: '常驻增加神识',
+  attrPower: '常驻提升战力',
 }
 
 /** 实物发动时的文字：event 用在事件「X发动：…」，story 用在结局叙事的「这一战中发动的宝物」 */
@@ -69,27 +60,21 @@ export const ARTIFACT_NOTES: Record<ArtifactEffect, { event: string; story: stri
   meditationExp: { event: '修为精进更快', story: '打坐时让修为精进更快' },
   socialFavor: { event: '更易结交', story: '让人更愿与你结交' },
   // 属性实物常驻生效，不会「发动」，这里只是占位
-  attrAtk: { event: '攻击常驻', story: '增添攻势' },
-  attrDef: { event: '防御常驻', story: '增添守势' },
-  attrAgi: { event: '身法常驻', story: '增添身法' },
-  attrSpi: { event: '神识常驻', story: '增添神识' },
+  attrPower: { event: '战力常驻', story: '增添实力' },
 }
 
 export const ITEMS = {
   /** 战利品是消耗品还是实物的权重 */
   categoryWeights: { consumable: 0.6, artifact: 0.4 } satisfies Record<'consumable' | 'artifact', number>,
   consumableEffectWeights: { exp: 0.5, breakthrough: 0.3, heal: 0.2 } satisfies Record<ConsumableEffect, number>,
-  // 交友模块接入前不掉；四种属性实物各 0.1，其余按比例缩小（合计 1）
+  // 交友模块接入前不掉；原来四种属性实物各 0.085，合并成一种战力实物 attrPower 0.34，其余不变（合计 1）
   artifactEffectWeights: {
     combatWin: 0.1275,
     combatExp: 0.1275,
     combatGuard: 0.102,
     meditationExp: 0.153,
     socialFavor: 0,
-    attrAtk: 0.085,
-    attrDef: 0.085,
-    attrAgi: 0.085,
-    attrSpi: 0.085,
+    attrPower: 0.34,
     // 功法（草稿）：实物里掉率较低的一种，约占战利品的 6%；掉出后再按 techniques.ts 的 TECHNIQUES 掷类型、效果和适合度
     technique: 0.15,
   } satisfies Record<ArtifactEffect | 'technique', number>,

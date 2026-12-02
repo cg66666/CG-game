@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { basePower, newGame, winChanceByPower, type GameState } from '../../game'
+import { basePower, newGame, realmGap, winChanceByPower, type GameState } from '../../game'
 import { ageOf } from '../time'
 import { REALMS, getRealm, stageCount, type RealmState } from '../realm'
 import { modules } from '..'
@@ -194,7 +194,7 @@ describe('planBattle', () => {
 describe('resolveBattle（按战力）', () => {
   // 主角：炼体一境，基础属性四项都是 100，战力 100
   const g = newGame('resolve')
-  const base = winChanceByPower(1) // 战力相当时约 0.636
+  const base = winChanceByPower(1) // 战力相当、同大境界：正好 0.5
 
   const winRate = (p: BattlePlan, answers: number[], state: GameState = g) => {
     let s = state
@@ -210,13 +210,90 @@ describe('resolveBattle（按战力）', () => {
   }
 
   it('没有抉择：按战力胜率掷骰，输了落败；同一随机数状态结果相同', () => {
-    expect(base).toBeCloseTo(0.636, 2)
+    expect(base).toBeCloseTo(0.5, 10)
     expect(winRate(plan({ enemyPower: 100 }), [])).toBeCloseTo(base, 1)
-    expect(winRate(plan({ enemyPower: 50 }), [])).toBeGreaterThan(0.85) // 对方战力一半
-    expect(winRate(plan({ enemyPower: 400 }), [])).toBeLessThan(0.08) // 对方战力 4 倍，触底
+    expect(winRate(plan({ enemyPower: 60 }), [])).toBeCloseTo(0.5 * (100 / 60), 1) // 对方战力 0.6 倍：83%
+    expect(winRate(plan({ enemyPower: 50 }), [])).toBe(1) // 对方战力一半：战力对比胜率正好 100%，直接胜利
+    expect(winRate(plan({ enemyPower: 400 }), [])).toBeCloseTo(0.125, 1) // 对方战力 4 倍：基础 12.5%
     const p = plan()
     expect(resolveBattle(p, [], g)).toEqual(resolveBattle(p, [], g))
     expect(resolveBattle(p, [], g).game.rng).not.toBe(g.rng)
+  })
+
+  it('抉择加成和大境界除法：对方高 n 个大境界时，正向评级加成也除以 3^n，负向不除；宝物加成不除；你高大境界、同大境界都不除', () => {
+    // 评级加成：上策 +0.15、中策 +0.05、下策 −0.10、败招 −0.25
+    const p = 0.5 / 3 // 战力相同、对方高一个大境界
+    expect(winChanceWithAnswers(p, [4, 3], 0, -1)).toBeCloseTo(p + 0.2 / 3, 12) // 正向除以 3
+    expect(winChanceWithAnswers(p, [4, 3], 0, -2)).toBeCloseTo(p + 0.2 / 9, 12) // 对方高两个：除以 9
+    expect(winChanceWithAnswers(0.5, [2, 1], 0, -1)).toBeCloseTo(0.5 - 0.35, 12) // 负向不除
+    expect(winChanceWithAnswers(0.3, [2, 1], 0, -1)).toBe(COMBAT.minWinChance) // 减过头触底
+    expect(winChanceWithAnswers(0.5, [4, 1], 0, -1)).toBeCloseTo(0.5 + 0.15 / 3 - 0.25, 12) // 混合：正向 0.15 除以 3，负向 −0.25 不除
+    expect(winChanceWithAnswers(p, [], 0.15, -1)).toBeCloseTo(p + 0.15, 12) // 宝物 / 功法加成照加，不除
+    expect(winChanceWithAnswers(p, [4, 3], 0.15, -1)).toBeCloseTo(p + 0.2 / 3 + 0.15, 12)
+    // 你高大境界（d > 0）、同大境界（d = 0）：不除
+    expect(winChanceWithAnswers(0.4, [4, 3], 0, 1)).toBeCloseTo(0.6, 12)
+    expect(winChanceWithAnswers(0.4, [4, 3], 0, 0)).toBeCloseTo(0.6, 12)
+    expect(winChanceWithAnswers(0.4, [4, 3])).toBeCloseTo(0.6, 12)
+  })
+
+  it('计算顺序：战力对比胜率（含大境界除法）→ 加抉择评级和宝物加成（正向的也除）→ 最后截断到 [0.05, 1]', () => {
+    const xingchen = { realmId: 'xingchen', stage: 0, cultivation: 0 }
+    const stronger: GameState = { ...g, realm: xingchen } // 主角星辰境，战力 400
+    // 主角高一个大境界、战力相同（400 对 400）：基础 50% → 对方的 50% 除以 3 → 83.3%，再加评级加成 0.2（不除），截断到 1：必胜
+    const strongP = plan({ enemyRealm: g.realm, enemyPower: 400, choices: [freeChoice, freeChoice] })
+    expect(winChanceWithAnswers(winChanceByPower(1, 1), [4, 3], 0, 1)).toBe(1)
+    expect(winRate(strongP, [4, 3], stronger)).toBe(1)
+    // 对方高一个大境界、战力相同（主角炼体 100 对星辰 100）：基础 50% ÷ 3 = 16.7%，正向加成 0.2 也除以 3 → 23.3%；
+    // 如果加成不除会是 36.7%，差得很明显
+    const weaker = plan({ enemyRealm: xingchen, enemyPower: 100, choices: [freeChoice, freeChoice] })
+    const right = winChanceWithAnswers(winChanceByPower(1, -1), [4, 3], 0, -1)
+    expect(right).toBeCloseTo(0.5 / 3 + 0.2 / 3, 12)
+    expect(winRate(weaker, [4, 3])).toBeCloseTo(right, 1)
+    expect(Math.abs(winRate(weaker, [4, 3]) - (0.5 / 3 + 0.2))).toBeGreaterThan(0.08)
+    // 负向的评级加成不除：下策 −0.1 → 16.7% − 10% = 6.7%
+    const oneChoice = plan({ enemyRealm: xingchen, enemyPower: 100, choices: [freeChoice] })
+    expect(winChanceWithAnswers(winChanceByPower(1, -1), [2], 0, -1)).toBeCloseTo(0.5 / 3 - 0.1, 12)
+    expect(winRate(oneChoice, [2])).toBeCloseTo(0.5 / 3 - 0.1, 1)
+    // 「全对时对手是否更强」只看战力，不受压制影响：战力不高于主角就一定胜利，哪怕对方高一个大境界
+    const equalPower = plan({ enemyRealm: xingchen, enemyPower: 100, choices: [freeChoice] })
+    for (let i = 0; i < 50; i++) expect(resolveBattle(equalPower, [4], g).outcome).toBe('win')
+  })
+
+  it('战力对比胜率 ≥ 1：不安排抉择、直接胜利、不消耗胜负随机数；< 1 的照常安排抉择', () => {
+    // 主角星辰境初期（400），敌人偏移 −1（炼体九境，约 200）：战力比约 2，主角高一个大境界，基础胜率 ≥ 1 时 p = 基础胜率
+    const strong: GameState = { ...newGame('autowin'), realm: { realmId: 'xingchen', stage: 0, cultivation: 0 } }
+    let auto = 0
+    let normal = 0
+    for (let i = 0; i < 600; i++) {
+      const { plan: pl, game: after } = planBattle({ ...strong, rng: (i * 2654435761 + 3) >>> 0 })
+      const p = winChanceByPower(400 / pl.enemyPower, realmGap(strong.realm, pl.enemyRealm))
+      if (p >= 1) {
+        auto++
+        expect(pl.autoWin).toBe(true)
+        expect(pl.choices).toEqual([]) // 不安排任何抉择
+        // resolveBattle 直接判胜利，不掷骰：随机数状态不变；即使传进别的答案也不影响
+        const r = resolveBattle(pl, [], after)
+        expect(r.outcome).toBe('win')
+        expect(r.game.rng).toBe(after.rng)
+        expect(r.game).toBe(after)
+      } else {
+        normal++
+        expect(pl.autoWin).toBeUndefined()
+        expect(pl.choices.length).toBeGreaterThanOrEqual(0)
+      }
+    }
+    expect(auto).toBeGreaterThan(30)
+    expect(normal).toBeGreaterThan(30)
+    // 同样的状态结果相同（可复现），autoWin 的计划抉择次数的随机数照掷，所以后面的随机数序列和有抉择时一样长
+    const a = planBattle({ ...strong, rng: 12345 })
+    expect(planBattle({ ...strong, rng: 12345 })).toEqual(a)
+  })
+
+  it('没有标记 autoWin 的计划，只要战力对比胜率 ≥ 1 也直接胜利（战力碾压，不掷骰）', () => {
+    const p = plan({ enemyPower: 50, choices: [freeChoice, freeChoice] }) // r = 2，基础 100%
+    const r = resolveBattle(p, [1, 1], g) // 哪怕选的全是败招
+    expect(r.outcome).toBe('win')
+    expect(r.game.rng).toBe(g.rng)
   })
 
   it('一上策一败招：战力胜率 + 0.15 − 0.25，可能胜利也可能落败', () => {
@@ -235,9 +312,9 @@ describe('resolveBattle（按战力）', () => {
     expect(winRate(plan({ enemyPower: 400, choices: [timedChoice] }), [1])).toBeLessThan(0.1)
   })
 
-  it('winChanceWithAnswers：叠加与上下限 [0.05, 0.95]', () => {
+  it('winChanceWithAnswers：叠加与上下限 [0.05, 1]', () => {
     expect(winChanceWithAnswers(0.6, [4, 1])).toBeCloseTo(0.5)
-    expect(winChanceWithAnswers(0.6, [4, 4, 4, 4], 0)).toBe(0.95)
+    expect(winChanceWithAnswers(0.6, [4, 4, 4, 4], 0)).toBe(1)
     expect(winChanceWithAnswers(0.1, [1, 1])).toBe(COMBAT.minWinChance)
     // 评级加成：上策 +0.15、中策 +0.05、下策 −0.10、败招 −0.25
     expect(winChanceWithAnswers(0.6, [3])).toBeCloseTo(0.65)
@@ -252,8 +329,8 @@ describe('resolveBattle（按战力）', () => {
     expect(winRate(p, [4, 3])).toBeCloseTo(base + 0.2, 1)
     expect(winRate(p, [3, 3])).toBeCloseTo(base + 0.1, 1)
     expect(winRate(plan({ choices: [freeChoice] }), [2])).toBeCloseTo(base - 0.1, 1)
-    // 敌人更弱时只有全是上策才必胜
-    const weak = plan({ enemyPower: 50, choices: [freeChoice, freeChoice] })
+    // 敌人更弱（但战力对比胜率还不到 100%）时只有全是上策才必胜
+    const weak = plan({ enemyPower: 60, choices: [freeChoice, freeChoice] })
     expect(resolveBattle(weak, [4, 4], g).game.rng).toBe(g.rng)
     expect(resolveBattle(weak, [4, 3], g).game.rng).not.toBe(g.rng)
   })
@@ -296,7 +373,7 @@ describe('resolveBattle（按战力）', () => {
       if (r.outcome === 'escape') sawEscape = true
     }
     expect(sawEscape).toBe(true)
-    // 同品级的攻击实物只加 60 点攻击（战力 +21），仍不够；高 2 个大境界（天人境）的加 960 点攻击（战力 +336 → 812 > 673）才压过敌人
+    // 同品级的属性实物战力只 +7.5，仍不够；高 2 个大境界（天人境）的属性实物战力 +240（→ 716 > 673）才压过敌人
     const boosted: GameState = {
       ...player,
       inventory: [
@@ -306,7 +383,7 @@ describe('resolveBattle（按战力）', () => {
           kind: '法宝',
           description: '重剑',
           category: 'artifact',
-          effect: 'attrAtk',
+          effect: 'attrPower',
           grade: 'tianren',
           obtainedYear: 0,
         },

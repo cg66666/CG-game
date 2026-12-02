@@ -1,6 +1,4 @@
 import {
-  ATTR_EFFECTS,
-  ATTR_LABELS,
   ARTIFACT_MODULES,
   ARTIFACT_MODULE_LABELS,
   CATEGORY_LABELS,
@@ -9,7 +7,7 @@ import {
   TECHNIQUE_TYPE_LABELS,
   techniqueTypeOf,
   artifactTriggerChance,
-  attributeBonusOf,
+  itemPowerBonus,
   consumableValue,
   getRealm,
   isArtifactExpired,
@@ -90,9 +88,9 @@ function ItemCard({ item }: { item: Item }) {
           </div>
           {expired ? (
             <div className="mt-1 text-ink-soft">已失效（低于你的境界）· 分解 / 买卖 / 送人（待实现）</div>
-          ) : ATTR_EFFECTS[item.effect as ArtifactEffect] ? (
+          ) : item.effect === 'attrPower' ? (
             <div className="text-ink" data-testid="attr-bonus">
-              常驻：{ATTR_LABELS[ATTR_EFFECTS[item.effect as ArtifactEffect]!]} +{formatNumber(Math.round(attributeBonusOf(item, realmId)?.value ?? 0))}
+              常驻：战力 +{formatNumber(Math.round(itemPowerBonus(item, realmId)))}
             </div>
           ) : (
             <div className="text-ink" data-testid="trigger-chance">

@@ -147,18 +147,15 @@ export const TRAVEL_EVENTS = {
   estimateErrorChance: 0.25,
 
   /**
-   * 风险档：按「主角战力 / 敌人战力」分档，ratio 不低于 minRatio 的最高一档。
-   * 偏移（敌人比主角高几个小境界）另有下限：offset ≥ 2 至少「高」，offset ≥ 3 至少「极高」。
+   * 风险档：按「战力对比胜率」p（含大境界除法，不含抉择和宝物加成，可以 ≥ 1）分档，p 不低于 minChance 的最高一档。
+   * p ≥ 1 的战斗会直接写成胜利的故事，所以是「无」。
    */
   riskLevels: [
-    { label: '低', hint: '林中气息平平，似是修为不及你之辈', minRatio: 1.3 },
-    { label: '中', hint: '林中杀气隐隐，似是同阶修士', minRatio: 0.8 },
-    { label: '高', hint: '前路隐有强横气息，对手恐怕高你一筹', minRatio: 0.45 },
-    { label: '极高', hint: '一股令人胆寒的威压笼罩前路，远非你所能抗衡', minRatio: 0 },
-  ],
-  riskFloorByOffset: [
-    { offset: 3, level: 3 },
-    { offset: 2, level: 2 },
+    { label: '无', hint: '气息微弱，不是你一合之敌', minChance: 1 },
+    { label: '低', hint: '林中气息平平，似是修为不及你之辈', minChance: 0.6 },
+    { label: '中', hint: '林中杀气隐隐，似是同阶修士', minChance: 0.35 },
+    { label: '高', hint: '前路隐有强横气息，对手恐怕高你一筹', minChance: 0.15 },
+    { label: '极高', hint: '一股令人胆寒的威压笼罩前路，远非你所能抗衡', minChance: 0 },
   ],
 
   /** 收益档：按偏移（≤ 0 寻常，1 可观，≥ 2 丰厚）定基础档，有战利品再升一档 */

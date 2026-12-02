@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { nextRandom } from '../../random'
-import { combatPower, newGame, playerAttributes, upgradeSavedGame, type GameState } from '../../game'
-import { INCIDENTS, INCIDENT_RESULTS, incidentChance, rollIncident, type IncidentResult } from '../events'
+import { fallbackItemData, grantItem, newGame, playerAttributes, upgradeSavedGame, type GameState } from '../../game'
+import { INCIDENTS, INCIDENT_RESULTS, finishItemIncident, incidentChance, incidentItemVars, rollIncident, type IncidentResult } from '../events'
 import { extractVars, parsePrompt } from '../../prompts'
 import { ModuleRegistry } from '../../registry'
 import { modules } from '..'
@@ -12,7 +12,7 @@ import regionChildrenMd from './prompts/region-children.md?raw'
 import regionParentMd from './prompts/region-parent.md?raw'
 import regionSubtreeMd from './prompts/region-subtree.md?raw'
 import worldMd from './prompts/world.md?raw'
-import { LUCK, type RealmState } from '../realm'
+import { LUCK, attributeSourceText, playerPower, type RealmState } from '../realm'
 import {
   MAP_CELL_COUNT,
   MAP_GEN,
@@ -871,14 +871,19 @@ describe('游历事件', () => {
 
   it('风险档按战力比和偏移，收益档按偏移和战利品；有战利品加「隐有宝光」', () => {
     const plan = planBattle(base).plan
-    const weak = { ...plan, enemyPower: 1, offset: 0, hasLoot: false }
-    const equal = { ...plan, enemyPower: 100, offset: 0, hasLoot: false }
-    const strong = { ...plan, enemyPower: 1000, offset: 1, hasLoot: false }
-    expect(riskLevelOf(base, weak)).toBe(0)
-    expect(riskLevelOf(base, equal)).toBe(1)
-    expect(riskLevelOf(base, strong)).toBe(3)
-    expect(riskLevelOf(base, { ...weak, offset: 2 })).toBe(2)
-    expect(riskLevelOf(base, { ...weak, offset: 3 })).toBe(3)
+    // 风险档按「战力对比胜率」p（含大境界除法）分档：p ≥ 1 无 / ≥ 0.6 低 / ≥ 0.35 中 / ≥ 0.15 高 / 其余极高；偏移不再影响风险档
+    const same = { ...plan, enemyRealm: base.realm, offset: 0, hasLoot: false } // 同大境界，战力 100（和 base 相同）
+    const power = (enemyPower: number) => ({ ...same, enemyPower })
+    expect(TRAVEL_EVENTS.riskLevels.length).toBe(5)
+    expect(riskLevelOf(base, power(1))).toBe(0) // r = 100，p = 50
+    expect(riskLevelOf(base, power(50))).toBe(0) // r = 2，p 正好 1：直接胜利
+    expect(riskLevelOf(base, power(60))).toBe(1) // r = 1.67，p = 0.83
+    expect(riskLevelOf(base, power(100))).toBe(2) // p = 0.5
+    expect(riskLevelOf(base, power(200))).toBe(3) // p = 0.25
+    expect(riskLevelOf(base, power(1000))).toBe(4) // p = 0.05
+    expect(riskLevelOf(base, { ...power(1), offset: 3 })).toBe(0) // 偏移不影响风险档
+    // 对方高一个大境界、战力相同：p = 0.5 ÷ 3 = 16.7%，是「高」
+    expect(riskLevelOf(base, { ...power(100), enemyRealm: { realmId: 'xingchen', stage: 0, cultivation: 0 } })).toBe(3)
     expect(rewardLevelOf({ ...plan, offset: -1, hasLoot: false })).toBe(0)
     expect(rewardLevelOf({ ...plan, offset: 1, hasLoot: false })).toBe(1)
     expect(rewardLevelOf({ ...plan, offset: 2, hasLoot: false })).toBe(2)
@@ -1378,13 +1383,23 @@ describe('游历中的非交互小事件与运', () => {
     id: 't1', name: '青木诀', kind: '心法', description: '吐纳', grade: 'lianti', type: 'passive' as const, effect: 'combatWin' as const,
     compatibility: 1, level: 0 as const, exp: 0, mounted: true, obtainedYear: 0,
   }
-  /** 临时把结果固定成某一种（好坏比例和权重都改），用完还原 */
+  /** 临时把结果固定成某一种（好坏比例和各结果的权重都改），用完还原 */
   const force = <T,>(result: IncidentResult, fn: () => T): T => {
-    const old = JSON.parse(JSON.stringify(INCIDENTS)) as typeof INCIDENTS
-    const only = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, k === result ? 1 : 0]))
+    const oldRatio = INCIDENTS.goodRatio
+    const oldWeights = Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.weight]))
     INCIDENTS.goodRatio = INCIDENT_RESULTS[result].kind === 'good' ? 1 : 0
-    INCIDENTS.goodWeights = only(['exp', 'breakthrough', 'heal', 'technique']) as never
-    INCIDENTS.badWeights = only(['expLoss', 'delay']) as never
+    for (const [k, d] of Object.entries(INCIDENT_RESULTS)) d.weight = k === result ? 1 : 0
+    try {
+      return fn()
+    } finally {
+      INCIDENTS.goodRatio = oldRatio
+      for (const [k, d] of Object.entries(INCIDENT_RESULTS)) d.weight = oldWeights[k]!
+    }
+  }
+  /** 临时改一个 INCIDENTS 里的数值 */
+  const withIncidentValue = <T,>(patch: Partial<typeof INCIDENTS>, fn: () => T): T => {
+    const old = { ...INCIDENTS }
+    Object.assign(INCIDENTS, patch)
     try {
       return fn()
     } finally {
@@ -1409,11 +1424,18 @@ describe('游历中的非交互小事件与运', () => {
     }
   }
 
-  it('数值表：运 0–100，初始 40–60；每年 25%（运 50）、运 −3、八成好事', () => {
+  it('数值表：运 0–100，初始 40–60；每年 25%（运 50）、八成好事；每种结果有权重和 luckCost', () => {
     expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50 })
-    expect(INCIDENTS).toMatchObject({ baseChancePerYear: 0.25, luckCostPerIncident: 3, goodRatio: 0.8, expRatio: 0.1, breakthroughBonus: 0.03, techniqueExp: 2, expLossRatio: 0.05, delayYears: 1 })
-    expect(INCIDENTS.goodWeights).toEqual({ exp: 0.45, breakthrough: 0.2, heal: 0.15, technique: 0.2 })
-    expect(INCIDENTS.badWeights).toEqual({ expLoss: 0.5, delay: 0.5 })
+    expect(INCIDENTS).toMatchObject({ baseChancePerYear: 0.25, goodRatio: 0.8, expRatio: 0.1, breakthroughBonus: 0.03, techniqueExp: 2, itemHigherGradeChance: 0.05, powerBonusRatio: 0.01, expLossRatio: 0.05, delayYears: 1 })
+    expect('luckCostPerIncident' in INCIDENTS).toBe(false)
+    const good = Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'good')
+    const bad = Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'bad')
+    expect(good.map(([k, d]) => [k, d.weight])).toEqual([['exp', 0.33], ['technique', 0.12], ['heal', 0.08], ['breakthrough', 0.12], ['item', 0.2], ['attr', 0.15]])
+    expect(good.reduce((n, [, d]) => n + d.weight, 0)).toBeCloseTo(1, 9)
+    expect(bad.map(([k, d]) => [k, d.weight])).toEqual([['expLoss', 0.5], ['delay', 0.5]])
+    expect(Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.luckCost]))).toEqual({
+      exp: 3, technique: 3, heal: 2, breakthrough: 4, item: { sameGrade: 6, higherGrade: 10 }, attr: 8, expLoss: 1, delay: 1,
+    })
   })
 
   it('新游戏的运在 40–60 里，同种子相同；不动随机数状态', () => {
@@ -1459,26 +1481,164 @@ describe('游历中的非交互小事件与运', () => {
       count[r.incident.result] = (count[r.incident.result] ?? 0) + 1
     }
     expect(Math.abs(good / n - 0.8)).toBeLessThan(0.025)
-    expect(Math.abs((count.exp ?? 0) / n - 0.8 * 0.45)).toBeLessThan(0.025)
-    expect(Math.abs((count.delay ?? 0) / n - 0.2 * 0.5)).toBeLessThan(0.025)
+    for (const [k, d] of Object.entries(INCIDENT_RESULTS)) {
+      const want = (d.kind === 'good' ? 0.8 : 0.2) * (d.kind === 'good' ? d.weight : d.weight / 1)
+      expect(Math.abs((count[k] ?? 0) / n - want), k).toBeLessThan(0.025)
+    }
+    expect(count.technique).toBeGreaterThan(0)
   })
 
-  it('每触发一次运 −3（不论好坏），最低到 0；没触发运不变', () => {
-    for (const result of ['exp', 'expLoss'] as const) {
-      force(result, () => {
-        expect(rollUntil({ ...g0, luck: 50 }).game.luck).toBe(47)
-        expect(rollUntil({ ...g0, luck: 2 }).game.luck).toBe(0)
+  it('按收获不同扣不同的运，和数值表一致；最低到 0；没触发运不变', () => {
+    const expected: Record<string, number> = { exp: 3, breakthrough: 4, heal: 2, expLoss: 1, delay: 1, attr: 8 }
+    for (const [result, cost] of Object.entries(expected)) {
+      force(result as IncidentResult, () => {
+        const r = rollUntil({ ...g0, luck: 50 })
+        expect(r.incident.luckCost).toBe(cost)
+        expect(r.game.luck).toBe(50 - cost)
+        expect(r.incident.events[0]!.text.endsWith(`（运 −${cost}）`)).toBe(true)
       })
     }
+    // 功法感悟：有挂载的功法才算「功法」，扣 3；没有挂载的改成修为，同样扣 3
+    force('technique', () => {
+      expect(rollUntil({ ...g0, luck: 50, techniques: [tech] }).game.luck).toBe(47)
+      expect(rollUntil({ ...g0, luck: 50 }).game.luck).toBe(47)
+    })
+    // 运不够扣：最低到 0，汇总里写实际扣的
+    force('attr', () => {
+      const r = rollUntil({ ...g0, luck: 5 })
+      expect(r.game.luck).toBe(0)
+      expect(r.incident.luckCost).toBe(5)
+      expect(r.incident.events[0]!.text.endsWith('（运 −5）')).toBe(true)
+    })
     const miss = rollIncident({ ...g0, luck: 50, rng: 1 })
     if (!miss.incident) expect(miss.game.luck).toBe(50)
+  })
+
+  it('好事·实物：品级同大境界扣 6、高一个大境界扣 10；超出创世取创世', () => {
+    force('item', () => {
+      withIncidentValue({ itemHigherGradeChance: 0 }, () => {
+        const r = rollUntil({ ...g0, luck: 50 })
+        expect(r.incident.pendingItem!.grade).toBe('lianti')
+        expect(r.incident.luckCost).toBe(6)
+        expect(r.game.luck).toBe(44)
+      })
+      withIncidentValue({ itemHigherGradeChance: 1 }, () => {
+        const r = rollUntil({ ...g0, luck: 50 })
+        expect(r.incident.pendingItem!.grade).toBe('xingchen')
+        expect(r.incident.luckCost).toBe(10)
+        expect(r.game.luck).toBe(40)
+        // 已经是最高境界：没有更高的，取创世，按同品级扣
+        const top = rollUntil({ ...g0, realm: { realmId: 'chuangshi', stage: 0, cultivation: 0 }, luck: 50 })
+        expect(top.incident.pendingItem!.grade).toBe('chuangshi')
+        expect(top.incident.luckCost).toBe(6)
+      })
+    })
+    // 默认 5% 高一个大境界
+    let high = 0
+    let n = 0
+    force('item', () => {
+      for (let i = 0; i < 4000; i++) {
+        const r = rollIncident({ ...luckyGame, rng: (i * 2654435761) >>> 0 })
+        if (!r.incident) continue
+        n++
+        if (r.incident.pendingItem!.grade !== 'lianti') high++
+      }
+    })
+    expect(Math.abs(high / n - 0.05)).toBeLessThan(0.02)
+  })
+
+  it('好事·实物：先定好骨架放进 pendingItem，不立即进行囊；grantItem / finishItemIncident 之后才进行囊，带上品级、类别、效果，功法有适合度', () => {
+    force('item', () => {
+      const r = rollUntil({ ...luckyGame, rng: 17 })
+      const p = r.incident.pendingItem!
+      expect(r.incident).toMatchObject({ result: 'item', kind: 'good', outcomeKind: '好事' })
+      expect(r.game.inventory).toHaveLength(g0.inventory.length) // 还没进行囊
+      expect(r.incident.events).toEqual([]) // 汇总事件等起好名之后再有
+      expect(['consumable', 'artifact']).toContain(p.category)
+      // 起好名后收尾
+      const data = { name: '青竹丹', kind: '丹药', description: '清香的丹药。' }
+      const done = finishItemIncident(r.game, r.incident, data)
+      expect(done.game.inventory).toHaveLength(g0.inventory.length + 1)
+      const item = done.game.inventory[done.game.inventory.length - 1]!
+      expect(item).toMatchObject({ name: '青竹丹', kind: '丹药', grade: p.grade, category: p.category, effect: p.effect, obtainedYear: g0.time.year })
+      expect(done.incident.pendingItem).toBeUndefined()
+      expect(done.incident.outcome).toBe('拾得一件「青竹丹」（丹药）')
+      expect(done.incident.events[0]!.text).toBe(`游历拾得：青竹丹（炼体境·丹药）（运 −${r.incident.luckCost}）`)
+      expect(() => finishItemIncident(done.game, done.incident, data)).toThrow()
+      // 物品 id 不重复
+      const second = grantItem(done.game, p, data)
+      expect(second.item.id).not.toBe(item.id)
+      // 占位名
+      expect(fallbackItemData({ ...p, category: 'consumable', effect: 'exp' }).name).toBe('无名丹药')
+      expect(fallbackItemData({ ...p, category: 'artifact', effect: 'combatWin' }).name).toBe('无名宝物')
+      expect(fallbackItemData({ ...p, category: 'artifact', effect: 'technique', techniqueEffect: 'attrPower' }).name).toBe('无名功法')
+      // 给「起名」提示词用的变量
+      const vars = incidentItemVars(r.incident)
+      expect(vars).toMatchObject({ place: r.incident.place.name, terrain: r.incident.place.terrain, playerRealm: r.incident.playerRealm })
+      expect(vars.grade).toBe(p.grade === 'lianti' ? '炼体境' : '星辰境')
+      expect(vars.category.length).toBeGreaterThan(0)
+      expect(vars.effect.length).toBeGreaterThan(0)
+    })
+  })
+
+  it('好事·实物：类别和效果沿用物品生成的权重（消耗品约 60%）；功法有类型、具体效果和适合度', () => {
+    let consumable = 0
+    let n = 0
+    let tech: ReturnType<typeof rollUntil>['incident']['pendingItem'] | undefined
+    force('item', () => {
+      for (let i = 0; i < 3000; i++) {
+        const r = rollIncident({ ...luckyGame, rng: (i * 2654435761) >>> 0 })
+        if (!r.incident) continue
+        n++
+        const p = r.incident.pendingItem!
+        if (p.category === 'consumable') {
+          consumable++
+          expect(['exp', 'breakthrough', 'heal']).toContain(p.effect)
+        }
+        if (p.effect === 'technique' && !tech) tech = p
+      }
+    })
+    expect(Math.abs(consumable / n - 0.6)).toBeLessThan(0.05)
+    expect(tech).toBeDefined()
+    expect(tech!.category).toBe('artifact')
+    expect(tech!.techniqueEffect).toBeDefined()
+    expect(tech!.compatibility).toBeGreaterThanOrEqual(0.2)
+    expect(tech!.compatibility).toBeLessThanOrEqual(0.9)
+    const done = grantItem(luckyGame, tech!, { name: '养气诀', kind: '心法', description: '吐纳之法。' })
+    expect(done.item).toMatchObject({ effect: 'technique', techniqueEffect: tech!.techniqueEffect, compatibility: tech!.compatibility })
+  })
+
+  it('好事·属性淬炼：战力永久 +当前大境界第一个小境界基础值 × 0.01（至少 1），来源显示「机缘」', () => {
+    force('attr', () => {
+      const r = rollUntil(luckyGame)
+      expect(r.game.powerBonus).toBe(1) // 100 × 0.01
+      expect(r.incident).toMatchObject({ result: 'attr', kind: 'good', outcome: '筋骨淬炼，战力小有精进', luckCost: 8 })
+      expect(r.incident.events[0]!.text).toBe('机缘淬炼，战力 +1（永久）（运 −8）')
+      // 计入战力，来源显示「机缘」
+      const before = playerAttributes(luckyGame)
+      const after = playerAttributes(r.game)
+      expect(after.total).toBeCloseTo(before.total + 1, 9)
+      expect(playerPower(r.game)).toBeGreaterThan(playerPower(luckyGame))
+      const entry = after.entries.find((e) => e.id === 'power')!
+      expect(entry.sources.map((x) => x.label)).toEqual(['境界', '机缘'])
+      expect(attributeSourceText(entry)).toBe('境界 100 · 机缘 +1')
+      // 叠加；和实物一起时顺序是 境界 · 机缘 · 实物
+      const again = rollUntil(r.game).game
+      expect(again.powerBonus).toBe(2)
+      const item = { id: 'i1', name: '护身符', kind: '法宝', description: '', category: 'artifact' as const, effect: 'attrPower' as const, grade: 'xingchen', obtainedYear: 0 }
+      const withItem = playerAttributes({ ...r.game, inventory: [item] }).entries.find((e) => e.id === 'power')!
+      expect(attributeSourceText(withItem)).toBe('境界 100 · 机缘 +1 · 实物 +15')
+      // 更高境界：基础值 × 0.01
+      const higher = rollUntil({ ...luckyGame, realm: { realmId: 'riyue', stage: 0, cultivation: 0 } })
+      expect(higher.game.powerBonus).toBe(16) // 1600 × 0.01
+    })
   })
 
   it('好事·修为：当前小境界所需修为 × 0.1，算外部经验，可以越过临破', () => {
     force('exp', () => {
       const r = rollUntil(luckyGame)
       expect(r.incident).toMatchObject({ result: 'exp', kind: 'good', outcome: '偶有所悟，修为小涨', outcomeKind: '好事', spentYears: 0 })
-      expect(r.incident.events[0]).toEqual({ kind: 'system', text: '途中偶得机缘，修为 +10' })
+      expect(r.incident.events[0]).toEqual({ kind: 'system', text: '途中偶得机缘，修为 +10（运 −3）' })
       expect(r.game.realm.cultivation).toBe(10)
       // 已经在临破线上（60）也能继续涨
       const verge = rollUntil({ ...luckyGame, realm: { ...g0.realm, cultivation: 60 } })
@@ -1490,7 +1650,7 @@ describe('游历中的非交互小事件与运', () => {
     force('breakthrough', () => {
       const r = rollUntil(luckyGame)
       expect(r.incident).toMatchObject({ result: 'breakthrough', outcome: '心境通透，于突破有益' })
-      expect(r.incident.events[0]!.text).toBe('心境通透，下次突破成功率 +3%')
+      expect(r.incident.events[0]!.text).toBe('心境通透，下次突破成功率 +3%（运 −4）')
       expect(r.game.buffs.breakthroughBonus).toBe(0.03)
       expect(rollUntil(r.game).game.buffs.breakthroughBonus).toBe(0.06)
     })
@@ -1500,7 +1660,7 @@ describe('游历中的非交互小事件与运', () => {
     force('heal', () => {
       const r = rollUntil(luckyGame)
       expect(r.incident.outcome).toBe('得一剂疗伤良方')
-      expect(r.incident.events[0]!.text).toBe('得疗伤良方，疗伤 +1')
+      expect(r.incident.events[0]!.text).toBe('得疗伤良方，疗伤 +1（运 −2）')
       expect(r.game.buffs.healCharges).toBe(g0.buffs.healCharges + 1)
     })
   })
@@ -1509,7 +1669,7 @@ describe('游历中的非交互小事件与运', () => {
     force('technique', () => {
       const r = rollUntil({ ...luckyGame, techniques: [tech] })
       expect(r.incident).toMatchObject({ result: 'technique', outcome: '对《青木诀》忽有所悟' })
-      expect(r.incident.events[0]!.text).toBe('《青木诀》感悟 +2')
+      expect(r.incident.events[0]!.text).toBe('《青木诀》感悟 +2（运 −3）')
       expect(r.game.techniques[0]!.exp).toBe(2)
       // 升层
       const up = rollUntil({ ...luckyGame, techniques: [{ ...tech, exp: 9 }] })
@@ -1531,7 +1691,7 @@ describe('游历中的非交互小事件与运', () => {
     force('expLoss', () => {
       const r = rollUntil({ ...luckyGame, realm: { ...g0.realm, cultivation: 50 } })
       expect(r.incident).toMatchObject({ result: 'expLoss', kind: 'bad', outcome: '气机紊乱，修为稍损', outcomeKind: '小挫折' })
-      expect(r.incident.events[0]!.text).toBe('途中气机紊乱，修为 -5')
+      expect(r.incident.events[0]!.text).toBe('途中气机紊乱，修为 -5（运 −1）')
       expect(r.game.realm.cultivation).toBe(45)
       const low = rollUntil({ ...luckyGame, realm: { ...g0.realm, stage: 2, cultivation: 3 } })
       expect(low.game.realm).toMatchObject({ stage: 2, cultivation: 0 })
@@ -1542,7 +1702,7 @@ describe('游历中的非交互小事件与运', () => {
     force('delay', () => {
       const r = rollUntil(luckyGame)
       expect(r.incident).toMatchObject({ result: 'delay', outcome: '误入歧路，耽搁了时日', spentYears: 1 })
-      expect(r.incident.events[0]!.text).toBe('误入歧路，耽搁 1 年')
+      expect(r.incident.events[0]!.text).toBe('误入歧路，耽搁 1 年（运 −1）')
       expect(r.game.time.year).toBe(g0.time.year + 1)
       const old = rollUntil({ ...luckyGame, time: { ...g0.time, year: 83 } }) // 99 岁，寿元 100
       expect(old.game.status).toBe('dead')
@@ -1567,7 +1727,7 @@ describe('游历中的非交互小事件与运', () => {
         const r = wander({ ...luckyGame, luck: 100, rng: 3 }, local.id)
         expect(r.event).toBeUndefined()
         expect(r.incidents.length).toBeGreaterThanOrEqual(2)
-        expect(r.game.luck).toBe(Math.max(0, 100 - 3 * r.incidents.length))
+        expect(r.game.luck).toBe(Math.max(0, 100 - r.incidents.reduce((n, i) => n + i.luckCost, 0)))
         const spent = r.incidents.reduce((n, i) => n + i.spentYears, 0)
         expect(yearsOf(r.events)).toBe(10 + spent)
         expect(r.game.time.year).toBe(g0.time.year + 10 + spent)
@@ -1716,11 +1876,19 @@ describe('游历中的非交互小事件与运', () => {
     expect(upgradeSavedGame({ ...g0, luck: -9 }).luck).toBe(0)
   })
 
+  it('永久战力加成 powerBonus：新游戏为 0，旧存档补 0，有的保留', () => {
+    expect(newGame('ab').powerBonus).toBe(0)
+    const { powerBonus: _p, ...bare } = g0
+    void _p
+    expect(upgradeSavedGame(bare as never).powerBonus).toBe(0)
+    expect(upgradeSavedGame({ ...g0, powerBonus: 5 }).powerBonus).toBe(5)
+  })
+
   it('运是单独的属性字段，不计入战力', () => {
     const a = playerAttributes({ ...g0, luck: 0 })
     const b = playerAttributes({ ...g0, luck: 100 })
     expect([a.luck, b.luck]).toEqual([0, 100])
-    expect(combatPower(a.total)).toBe(combatPower(b.total))
+    expect(playerPower({ ...g0, luck: 0 })).toBe(playerPower({ ...g0, luck: 100 }))
     expect(a.total).toEqual(b.total)
     expect(playerAttributes({ realm: g0.realm, inventory: [] }).luck).toBe(50)
   })

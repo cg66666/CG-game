@@ -9,6 +9,8 @@ import {
   applyTask,
   detailKey,
   detailNotices,
+  fallbackItemData,
+  finishItemIncident,
   detailTasks,
   detailsSchemaFor,
   EVENT_TABLE,
@@ -36,7 +38,7 @@ import {
 } from '@cg-game/engine'
 import type { ChatMessage, ModelTier } from '@cg-game/llm'
 import { EVENT_RUNNERS } from '../events'
-import { narrateIncident } from '../events/incident'
+import { nameIncidentItem, narrateIncident } from '../events/incident'
 import { useGameStore } from '../game/store'
 import { checkReady, getLlmClient } from '../llm'
 import { promptFiles } from '../prompts/files'
@@ -403,7 +405,16 @@ export async function wanderIn(regionId: string): Promise<void> {
     store().setWanderBusy(true)
     try {
       const previous: string[] = []
-      for (const inc of r.incidents) {
+      for (const incident of r.incidents) {
+        let inc = incident
+        // 收获是实物：先让 AI 起名（失败用占位名），再放进行囊，然后才写经历（经历里写得到的物品）
+        if (inc.pendingItem) {
+          const named = (await nameIncidentItem(inc)) ?? fallbackItemData(inc.pendingItem)
+          if (store().game.seed !== seed) return
+          const done = finishItemIncident(store().game, inc, named)
+          store().setGame(done.game)
+          inc = done.incident
+        }
         const text = await narrateIncident(inc, seed, previous)
         if (text) previous.push(text)
         if (store().game.seed !== seed) return

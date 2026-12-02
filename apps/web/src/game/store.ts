@@ -18,7 +18,7 @@ import {
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 8
+export const SAVE_VERSION = 10
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -239,7 +239,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）、永久属性加成 attrBonus 补 0（版本 9）、攻击 / 防御 / 身法 / 神识合并成战力：旧物品和功法的属性效果改成 attrPower，旧 attrBonus 折算成 powerBonus（版本 10）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

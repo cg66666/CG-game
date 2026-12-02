@@ -7,15 +7,17 @@ import {
   ITEMS,
   TECHNIQUE_EFFECT_LABELS,
   TECHNIQUE_TYPE_LABELS,
-  rollTechniqueTraits,
+  rollLootTraits,
   techniqueTypeOf,
   ARTIFACT_NOTES,
   artifactEvent,
   clampYears,
-  combatPower,
   enemyPower,
   playerAttributes,
+  ATTRIBUTE_NUMBERS,
+  playerPower,
   powerComparisonText,
+  realmGap,
   winChanceByPower,
   countEffect,
   elapse,
@@ -58,6 +60,8 @@ export interface BattlePlan {
   terrain: string
   element: string
   choices: ChoicePlan[]
+  /** 战力对比胜率（含大境界除法，不含抉择和宝物加成）≥ 1：这场不安排任何抉择，直接写成胜利的故事，resolveBattle 判为胜利，不掷骰 */
+  autoWin?: boolean
   /** 战利品的品级（大境界的 realmId）；没有战利品时不存在。不对玩家透露，胜利后才拿得到 */
   lootGrade?: string
   /** 战利品的类别（消耗品 / 实物）和效果，掉落时由代码决定；AI 只写外观和来历 */
@@ -137,15 +141,6 @@ export function rollLootGrade(roll: number, playerRealmId: string): string | und
 }
 
 /** 按权重表（键 → 权重）抽一个键 */
-function pickKey<K extends string>(weights: Record<K, number>, rng: number): [K, number] {
-  const keys = Object.keys(weights) as K[]
-  const [i, next] = pickWeighted(
-    keys.map((k) => weights[k]),
-    rng,
-  )
-  return [keys[i]!, next]
-}
-
 /** 填进 enemy.md 的 loot 变量：没有战利品是「无」，有则写明品级、类别和效果 */
 export function lootPromptText(plan: BattlePlan): string {
   if (!plan.lootGrade) return '无'
@@ -220,19 +215,17 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
   let lootTechniqueEffect: ArtifactEffect | undefined
   let lootCompatibility: number | undefined
   if (lootGrade !== undefined) {
-    ;[lootCategory, rngAfter] = pickKey(ITEMS.categoryWeights, rngAfter)
-    ;[lootEffect, rngAfter] =
-      lootCategory === 'consumable'
-        ? pickKey(ITEMS.consumableEffectWeights, rngAfter)
-        : pickKey(ITEMS.artifactEffectWeights, rngAfter)
-    // 功法是实物里的一种；掉出功法时再掷类型、具体效果和适合度
-    if (lootEffect === 'technique') {
-      const [traits, r2] = rollTechniqueTraits(rngAfter)
-      rngAfter = r2
-      lootTechniqueEffect = traits.effect
-      lootCompatibility = traits.compatibility
-    }
+    // 类别、效果、功法特质：和游历拾得走同一套（game/loot.ts 的 rollLootTraits）
+    const [traits, r] = rollLootTraits(rngAfter)
+    rngAfter = r
+    lootCategory = traits.category
+    lootEffect = traits.effect
+    lootTechniqueEffect = traits.techniqueEffect
+    lootCompatibility = traits.compatibility
   }
+
+  // 战力对比胜率 p ≥ 1：战力碾压，不安排抉择，直接写成胜利的故事（抉择次数的随机数照掷，只是不用，让随机数序列不变）
+  const autoWin = winChanceByPower(playerPower(game) / power, realmGap(game.realm, enemyRealm)) >= 1
 
   const plan: BattlePlan = {
     offset,
@@ -242,9 +235,10 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
     kind,
     terrain,
     element,
-    choices,
+    choices: autoWin ? [] : choices,
     hasLoot: lootGrade !== undefined,
   }
+  if (autoWin) plan.autoWin = true
   if (lootGrade !== undefined) plan.lootGrade = lootGrade
   if (lootCategory !== undefined) plan.lootCategory = lootCategory
   if (lootEffect !== undefined) plan.lootEffect = lootEffect
@@ -254,14 +248,21 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
 }
 
 /**
- * 抉择修正后的胜率：战力胜率 + 各次评级加成之和（COMBAT.ratingBonus）+ 实物加成，限制在 [minWinChance, 0.95]
- * @param base 战力胜率（winChanceByPower）
+ * 抉择修正后的胜率：战力对比胜率 + 各次评级加成之和（COMBAT.ratingBonus）+ 实物加成，限制在 [minWinChance, maxWinChance（1）]。
+ * 对方高 n 个大境界时（realmGap = −n），正向的评级加成（上策、中策）也除以 realmSuppression^n，负向的（下策、败招）不除；
+ * 你高大境界或同大境界不除。实物 / 功法的「提高胜率」加成（bonus）照加，不除。
+ * @param base 战力对比胜率（winChanceByPower，已含大境界除法，< 1）
  * @param ratings 每次抉择选项的评级（4 上策、3 中策、2 下策、1 败招）
  * @param bonus 实物（combatWin）带来的胜率加成
+ * @param gap 大境界差（主角大境界序号 − 敌人大境界序号），缺省 0
  */
-export function winChanceWithAnswers(base: number, ratings: number[], bonus = 0): number {
-  const raw = base + ratings.reduce((sum, r) => sum + ratingBonusOf(r), 0) + bonus
-  return Math.min(0.95, Math.max(COMBAT.minWinChance, raw))
+export function winChanceWithAnswers(base: number, ratings: number[], bonus = 0, gap = 0): number {
+  const divisor = gap < 0 ? ATTRIBUTE_NUMBERS.realmSuppression ** -gap : 1
+  const fromChoices = ratings.reduce((sum, r) => {
+    const v = ratingBonusOf(r)
+    return sum + (v > 0 ? v / divisor : v)
+  }, 0)
+  return Math.min(COMBAT.maxWinChance, Math.max(COMBAT.minWinChance, base + fromChoices + bonus))
 }
 
 function ratingBonusOf(rating: number): number {
@@ -272,13 +273,13 @@ function ratingBonusOf(rating: number): number {
 
 /** 主角当前战力 / 敌人战力 */
 export function powerRatio(game: GameState, plan: BattlePlan): number {
-  return combatPower(playerAttributes(game).total) / plan.enemyPower
+  return playerPower(game) / plan.enemyPower
 }
 
 /** 实力对比的一句话（提示词的 power 变量）；敌人境界高于主角、主角又有属性实物加成时补一句「（你有宝物加持）」 */
 export function battlePowerText(game: GameState, plan: BattlePlan): string {
-  const { bonus } = playerAttributes(game)
-  const boosted = plan.offset >= 1 && bonus.atk + bonus.def + bonus.agi + bonus.spi > 0
+  // 「宝物加持」：属性实物或属性型功法带来的战力（机缘不算宝物）
+  const boosted = plan.offset >= 1 && playerAttributes(game).entries[0]!.sources.some((s) => s.kind === 'item' || s.kind === 'technique')
   return powerComparisonText(powerRatio(game, plan), boosted)
 }
 
@@ -313,12 +314,14 @@ export type ChoiceAnswer = number | { rating: number; best: number }
 /**
  * 按作者规则判定结果。answers 是每次抉择所选选项的评级（4 上策、3 中策、2 下策、1 败招；超时算这次评级最低的选项），数量必须等于抉择数。
  * 元素可以是评级数字（视为这次抉择的最高评级是 4），或 { rating, best }（best 是这次抉择里评级最高的选项的评级）：
- * - 战力胜率 = winChanceByPower(主角战力 / 敌人战力)，主角战力来自 playerAttributes(game)（含属性实物）；
+ * - 战力对比胜率 p = winChanceByPower(主角战力 / 敌人战力, 大境界差)：基础胜率 0.5 × r（战力翻倍正好 100%，不封顶），只有大境界不同时才有境界压制（除法），主角战力来自 playerAttributes(game)（含属性实物）；
+ *   p ≥ 1（或 plan.autoWin）：战力碾压，直接判为胜利，不掷骰、不看抉择；
+ *   p < 1：p + 正向评级加成之和（对方高大境界时除以 3^|d|）+ 负向评级加成之和 + 宝物 / 功法加成，最后截断到 [minWinChance, 1]；
  * - 全对（有抉择，每次都选了这次抉择里评级最高的选项）：敌人战力不高于主角一定胜利；高于主角则按 strongerAllCorrectWinChance 掷骰，赢了胜利，否则成功逃遁；
  * - 有没选最佳的：战斗继续到全部抉择结束，再按 winChanceWithAnswers（战力胜率 + 各次评级加成之和）掷骰，赢了胜利，输了落败；
  * - 没有抉择：按战力胜率（加实物加成）掷骰，输了就是落败。
  * triggered 是这一战触发的实物（先用 rollArtifacts(game, 'combat') 掷出）：combatWin 的件数给胜率加成
- * （受 [minWinChance, 0.95] 约束；「更强且全对」的掷骰最高到 1）。
+ * （受 [minWinChance, 1] 约束；「更强且全对」的掷骰最高到 1）。
  */
 export function resolveBattle(
   plan: BattlePlan,
@@ -328,15 +331,19 @@ export function resolveBattle(
 ): { outcome: BattleOutcome; game: GameState } {
   if (answers.length !== plan.choices.length) throw new Error('抉择答案数量与安排的抉择数不一致')
   const bonus = combatWinBonus(triggered)
-  const mine = combatPower(playerAttributes(game).total)
+  const mine = playerPower(game)
+  const gap = realmGap(game.realm, plan.enemyRealm)
+  // 战力对比胜率 ≥ 1：直接胜利，不掷胜负随机数
+  if (plan.autoWin || winChanceByPower(mine / plan.enemyPower, gap) >= 1) return { outcome: 'win', game }
 
   const picked = answers.map((a) => (typeof a === 'number' ? { rating: a, best: 4 } : a))
   if (plan.choices.length === 0 || picked.some((a) => a.rating < a.best)) {
     const [v, rng] = nextRandom(game.rng)
     const chance = winChanceWithAnswers(
-      winChanceByPower(mine / plan.enemyPower),
+      winChanceByPower(mine / plan.enemyPower, gap),
       picked.map((a) => a.rating),
       bonus,
+      gap,
     )
     return { outcome: v < chance ? 'win' : 'defeat', game: { ...game, rng } }
   }

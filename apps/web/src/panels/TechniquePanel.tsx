@@ -1,14 +1,13 @@
 import {
   ARTIFACT_MODULES,
   ARTIFACT_MODULE_LABELS,
-  ATTR_LABELS,
   ITEMS,
   TECHNIQUES,
   TECHNIQUE_TYPE_LABELS,
   expToNextLevel,
   getRealm,
   isTechniqueExpired,
-  techniqueAttributeBonus,
+  techniquePowerBonus,
   techniqueLevelName,
   techniqueSuccessRate,
   techniqueTriggerChance,
@@ -44,8 +43,8 @@ function passiveNote(effect: Technique['effect']): string {
 function effectText(tech: Technique, realmId: string): string {
   if (tech.level <= 0) return '未入门，暂无效果'
   if (tech.type === 'attribute') {
-    const b = techniqueAttributeBonus(tech)
-    return b ? `常驻${ATTR_LABELS[b.key]} +${formatNumber(Math.round(b.value))}` : '暂无效果'
+    const b = techniquePowerBonus(tech)
+    return b > 0 ? `常驻战力 +${formatNumber(Math.round(b))}` : '暂无效果'
   }
   const module = ARTIFACT_MODULE_LABELS[ARTIFACT_MODULES[tech.effect]]
   return `${module}触发概率 ${pct(techniqueTriggerChance(tech, realmId))}：${passiveNote(tech.effect)}`
@@ -94,7 +93,7 @@ function TechniqueCard({ tech }: { tech: Technique }) {
           <div className="h-full bg-gold/70" style={{ width: `${full ? 100 : Math.min(100, (tech.exp / need) * 100)}%` }} />
         </div>
         <div className="mt-1 text-xs text-ink-soft" data-testid="technique-progress">
-          {full ? '已臻圆满' : `经验 ${formatNumber(tech.exp)} / ${formatNumber(need)}`}
+          {full ? '已臻圆满' : `参悟 ${formatNumber(tech.exp)} / ${formatNumber(need)}`}
         </div>
       </div>
 

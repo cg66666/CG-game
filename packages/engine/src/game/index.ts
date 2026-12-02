@@ -33,6 +33,7 @@ export type { TimeState }
 export * from './item'
 export * from './items'
 export * from './attributes'
+export * from './loot'
 export * from './techniques'
 
 export interface GameState {
@@ -50,6 +51,8 @@ export interface GameState {
   buffs: Buffs
   /** 已参悟的功法（最多挂载两部，在打坐和游历时修炼）；旧存档没有，迁移时补成空 */
   techniques: Technique[]
+  /** 机缘带来的永久战力加成（游历中的「属性淬炼」小事件）：新游戏为 0，旧存档补 0（旧的四项属性加成按原权重折算）；计入战力，来源显示为「机缘」 */
+  powerBonus: number
   /** 运：和游历中的非交互小事件挂钩（运越高越容易发生，每发生一次降低）；不计入战力。0–100，新游戏在 40–60 里掷出，旧存档补成 50 */
   luck: number
   /** 地图（可见的几级区域和当前位置）；旧存档没有，进入游戏时才建（createMapSkeleton） */
@@ -89,21 +92,48 @@ export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<P
  * - 没有地图（或地图结构不对），去掉 map，由前端进入游戏时重建。
  * 已是新结构的原样保留。
  */
+/** 旧存档里没有或不对的数值补成 0 */
+const positive = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+
+/** 旧版四项属性的权重（攻击、防御、身法、神识）：迁移旧的机缘加成时按它折算成战力 */
+const LEGACY_POWER_WEIGHTS = { atk: 0.35, def: 0.25, agi: 0.2, spi: 0.2 }
+const legacyPowerBonus = (b: Partial<Record<'atk' | 'def' | 'agi' | 'spi', number>> | undefined): number =>
+  Math.round(
+    positive(b?.atk) * LEGACY_POWER_WEIGHTS.atk + positive(b?.def) * LEGACY_POWER_WEIGHTS.def + positive(b?.agi) * LEGACY_POWER_WEIGHTS.agi + positive(b?.spi) * LEGACY_POWER_WEIGHTS.spi,
+  )
+
+/** 旧版的四项属性效果（实物、功法）统一改成「战力」效果 attrPower */
+const LEGACY_ATTR_EFFECTS = new Set(['attrAtk', 'attrDef', 'attrAgi', 'attrSpi'])
+const modernEffect = <T extends string | null | undefined>(e: T): T | 'attrPower' => (typeof e === 'string' && LEGACY_ATTR_EFFECTS.has(e) ? 'attrPower' : e)
+
 export function upgradeSavedGame(
-  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck'> & { inventory?: LegacyItem[]; buffs?: Buffs; techniques?: Technique[]; luck?: number },
+  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck' | 'powerBonus'> & {
+    inventory?: LegacyItem[]
+    buffs?: Buffs
+    techniques?: Technique[]
+    luck?: number
+    powerBonus?: number
+    /** 旧版（四项属性时代）的机缘加成，迁移时按原权重折算成 powerBonus */
+    attrBonus?: Partial<Record<'atk' | 'def' | 'agi' | 'spi', number>>
+  },
 ): GameState {
   const inventory = (Array.isArray(game.inventory) ? game.inventory : []).map((item): Item => {
     const category: ItemCategory = item.category ?? (item.kind === '丹药' ? 'consumable' : 'artifact')
     const effect: ItemEffect | null = item.effect !== undefined ? item.effect : item.kind === '丹药' ? 'exp' : null
-    return { ...item, grade: item.grade ?? 'lianti', category, effect }
+    // 旧版的四项属性效果（实物，以及功法物品里的具体效果）改成「战力」效果
+    const out: Item = { ...item, grade: item.grade ?? 'lianti', category, effect: modernEffect(effect) as ItemEffect | null }
+    if (item.techniqueEffect !== undefined) out.techniqueEffect = modernEffect(item.techniqueEffect) as Item['techniqueEffect']
+    return out
   })
   const upgraded: GameState = {
     ...game,
     inventory,
     buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 },
-    techniques: Array.isArray(game.techniques) ? game.techniques : [],
+    techniques: Array.isArray(game.techniques) ? game.techniques.map((t) => ({ ...t, effect: modernEffect(t.effect) as Technique['effect'] })) : [],
+    powerBonus: positive(game.powerBonus) || legacyPowerBonus(game.attrBonus),
     luck: typeof game.luck === 'number' && Number.isFinite(game.luck) ? Math.min(LUCK.max, Math.max(LUCK.min, game.luck)) : LUCK.neutral,
   }
+  delete (upgraded as { attrBonus?: unknown }).attrBonus // 旧字段，已折算进 powerBonus
   // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
   const map = validMap(game.map, game.seed)
   if (map) upgraded.map = map
@@ -124,6 +154,7 @@ export function newGame(seed: string): GameState {
     inventory: [],
     buffs: { breakthroughBonus: 0, healCharges: 0 },
     techniques: [],
+    powerBonus: 0,
     luck: Math.round(lo + lv * (hi - lo)),
     status: 'alive',
   }
@@ -272,7 +303,7 @@ export function breakthrough(game: GameState, options: { pillBonus?: number; rol
 /** 外部经验（战斗、奇遇等）。道境里小境界（步）变了，这一步的计时重新开始。 */
 export function gainExternalExperience(game: GameState, amount: number, source: string): ActionResult {
   assertAlive(game)
-  if (!(amount >= 0)) throw new Error('经验必须是非负数')
+  if (!(amount >= 0)) throw new Error('修为必须是非负数')
   const before = game.realm
   const r = gainExperience(before, amount)
   const events: GameEvent[] = [{ kind: 'system', text: `${source}所得，修为 +${fmt(amount)}` }]

@@ -2,46 +2,45 @@
 // 改这里的数字即可，不用动其他文件。
 //
 // 规则：
-// - 统一属性表 ATTRIBUTES：每项属性写明 id、名称、是否计入战力、说明。以后新增属性只在这里加一项（再在 playerAttributes 里算它）。
-// - 四项战斗属性：攻击、防御、身法、神识。基础属性四项都等于「境界基础值」basePower(当前位置)。
+// - 属性只有两项：战力（计入胜率计算）和运（不计入战力）。统一属性表 ATTRIBUTES 写明每项的 id、名称、是否计入战力、说明；
+//   以后新增属性只在这里加一项（再在 playerAttributes 里算它）。
+// - 战力 = 境界基础值 basePower(当前位置) + 各来源加成（属性实物、属性型功法、机缘）。原来的攻击、防御、身法、神识四项已经合并进战力：
+//   原来是加某一项再按权重（0.35 / 0.25 / 0.2 / 0.2）折进战力，现在直接加战力，系数按平均权重 0.25 折算，整体效果和原来大致相同。
 // - 境界基础值：100 × 4^(大境界序号 − 1) × 2^(小境界下标 / (小境界数 − 1))。
 //   同一大境界里，从第一个小境界到最后一个翻一倍；每进一个大境界，第一个小境界是上一个大境界第一个小境界的 4 倍，
 //   大境界之间有明显的断层。小境界数为 1 时第二项取 1；道境用 daoSteps。
-// - 属性实物（attrAtk / attrDef / attrAgi / attrSpi）：常驻加成，不需要触发；加成为
-//   basePower(物品品级大境界的第一个小境界) × attrItemRatio。品级低于主角大境界的失效。属性型功法同理（见 game/techniques.ts）。
-// - 运：不是战斗属性，不计入战力；和游历中的非交互小事件挂钩（见 modules/events），每触发一次降低。运的范围和初始值在 LUCK。
-// - 战力 = 攻击 × 0.35 + 防御 × 0.25 + 身法 × 0.2 + 神识 × 0.2。神识以后也会用于抉择和交友。
-// - 胜率 = clamp(1 / (1 + (1 / (r × homeBias))^k), minWinChance, 0.95)，r = 主角战力 / 敌人战力。
-import { COMBAT } from '../combat/data'
+// - 属性实物（effect = attrPower）：常驻加成，不需要触发；加成为 basePower(物品品级大境界的第一个小境界) × attrItemRatio（0.0375 = 原来 0.15 × 0.25）。
+//   品级低于主角大境界的失效。属性型功法同理，满层系数 0.075（见 game/techniques.ts 的 TECHNIQUES.attrRatio）。
+// - 机缘：游历中的「属性淬炼」小事件带来的永久战力加成（GameState.powerBonus），来源显示为「机缘」。
+// - 运：不是战力来源，不计入战力；和游历中的非交互小事件挂钩（见 modules/events），每触发一次降低。运的范围和初始值在 LUCK。
+// - 胜率和战力直接挂钩：基础胜率 = 0.5 × r^k，r = 主角战力 / 敌人战力，k = 1（战力相同 50%，战力翻倍正好 100%，可以超过 100%，不封顶）；
+//   只有大境界不同时才有境界压制：d = 主角大境界序号 − 敌人大境界序号；d = 0 没有压制，d < 0 胜率 = 基础胜率 / realmSuppression^|d|，d > 0 胜率 = 1 − (1 − 基础胜率) / realmSuppression^d（基础胜率 ≥ 1 时不变）；
+//   这个「战力对比胜率」≥ 1 时直接写成胜利的故事，不安排抉择；否则再加抉择评级（正向加成在对方大境界更高时也除以 realmSuppression^|d|）和战斗类宝物 / 功法的加成，
+//   最后统一截断到 [minWinChance, 1]（见 modules/combat 的 winChanceWithAnswers）。
 import type { GameState } from '../../game'
 import type { Item } from '../../game/item'
-import { isArtifactExpired, type ArtifactEffect } from '../../game/items'
-import { techniqueAttributeBonus } from '../../game/techniques'
+import { isArtifactExpired } from '../../game/items'
+import { techniquePowerBonus } from '../../game/techniques'
 import { nextRandom } from '../../random'
 import { getRealm, stageCount, type RealmState } from '.'
 
-/** 四项战斗属性 */
-export type AttrKey = 'atk' | 'def' | 'agi' | 'spi'
-export type Attributes = Record<AttrKey, number>
-/** 所有属性的 id：四项战斗属性 + 运 */
-export type AttributeId = AttrKey | 'luck'
+/** 所有属性的 id：战力和运 */
+export type AttributeId = 'power' | 'luck'
 
-/** 数值表（草稿）：基础值、实物加成、战力权重、胜率曲线等 */
+/** 数值表（草稿）：基础值、实物加成、胜率曲线等 */
 export const ATTRIBUTE_NUMBERS = {
   /** 第一个大境界第一个小境界的基础值 */
   baseValue: 100,
   /** 每进一个大境界，基础值乘以多少 */
   realmFactor: 4,
-  /** 属性实物的加成 = 品级大境界第一个小境界的基础值 × 此比例 */
-  attrItemRatio: 0.15,
-  /** 战力里四项属性的权重 */
-  powerWeights: { atk: 0.35, def: 0.25, agi: 0.2, spi: 0.2 } satisfies Attributes,
+  /** 属性实物的加成 = 品级大境界第一个小境界的基础值 × 此比例（原来四项属性各 0.15，按平均权重 0.25 折算成战力：0.15 × 0.25） */
+  attrItemRatio: 0.0375,
   /** 敌人战力的随机范围（相对基础值） */
   enemyPowerRange: [0.9, 1.1] as const,
-  /** 胜率曲线的陡度 */
-  winCurveK: 4,
-  /** 主场偏向：r 乘以它再代入曲线，相当时主角胜率略高于一半 */
-  homeBias: 1.15,
+  /** 胜率曲线的指数（草稿）：基础胜率 = 0.5 × r^k，k = 1 时战力翻倍正好 100%；k 越大战力差的影响越陡 */
+  winCurveK: 1,
+  /** 大境界压制（草稿）：每差一个大境界，除数是多少。对方高一个大境界，你的胜率除以 3；你高一个大境界，对方的胜率除以 3 */
+  realmSuppression: 3,
 }
 
 /** 运的范围和新游戏的初始范围；neutral 是「运为 50」的基准（旧存档补成它） */
@@ -52,35 +51,20 @@ export interface AttributeDef {
   id: AttributeId
   /** 显示名 */
   name: string
-  /** 是否计入战力 */
+  /** 是否计入战力（战力本身算，运不算） */
   inPower: boolean
   /** 说明文字 */
   desc: string
 }
 
-const pct = (w: number) => `${Math.round(w * 100)}%`
-const W = ATTRIBUTE_NUMBERS.powerWeights
-
 /** 统一属性表：以后新增属性只在这里加一项 */
 export const ATTRIBUTES: readonly AttributeDef[] = [
-  { id: 'atk', name: '攻击', inPower: true, desc: `战斗属性，战力权重 ${pct(W.atk)}` },
-  { id: 'def', name: '防御', inPower: true, desc: `战斗属性，战力权重 ${pct(W.def)}` },
-  { id: 'agi', name: '身法', inPower: true, desc: `战斗属性，战力权重 ${pct(W.agi)}` },
-  { id: 'spi', name: '神识', inPower: true, desc: `战斗属性，战力权重 ${pct(W.spi)}；以后也会用于抉择和交友` },
+  { id: 'power', name: '战力', inPower: true, desc: '实力的总和，战斗胜率按双方战力的比值算' },
   { id: 'luck', name: '运', inPower: false, desc: '游历中遇小机缘会消耗' },
 ]
 
-/** 四项战斗属性（战力只看它们） */
-export const ATTR_KEYS: readonly AttrKey[] = ['atk', 'def', 'agi', 'spi']
-export const ATTR_LABELS: Record<AttrKey, string> = { atk: '攻击', def: '防御', agi: '身法', spi: '神识' }
-
-/** 属性实物的效果 → 加成哪项属性 */
-export const ATTR_EFFECTS: Partial<Record<ArtifactEffect, AttrKey>> = {
-  attrAtk: 'atk',
-  attrDef: 'def',
-  attrAgi: 'agi',
-  attrSpi: 'spi',
-}
+/** 属性实物 / 属性型功法的效果（常驻提升战力）。原来的 attrAtk / attrDef / attrAgi / attrSpi 已合并成它 */
+export const POWER_EFFECT = 'attrPower'
 
 /** 某个大境界第一个小境界的基础值 */
 export function realmFloorPower(realmId: string): number {
@@ -97,24 +81,16 @@ export function basePower(position: RealmState): number {
   return floor * 2 ** (position.stage / (n - 1))
 }
 
-/** 基础属性：四项都等于当前位置的境界基础值 */
-export function baseAttributes(position: RealmState): Attributes {
-  const v = basePower(position)
-  return { atk: v, def: v, agi: v, spi: v }
+/** 一件属性实物加多少战力；不是属性实物或已失效是 0 */
+export function itemPowerBonus(item: Item, playerRealmId: string): number {
+  if (item.category !== 'artifact' || item.effect !== POWER_EFFECT) return 0
+  if (isArtifactExpired(item, playerRealmId)) return 0
+  return realmFloorPower(item.grade) * ATTRIBUTE_NUMBERS.attrItemRatio
 }
 
-/** 一件属性实物加成哪项属性、加多少；不是属性实物或已失效返回 null */
-export function attributeBonusOf(item: Item, playerRealmId: string): { key: AttrKey; value: number } | null {
-  if (item.category !== 'artifact' || item.effect === null) return null
-  const key = ATTR_EFFECTS[item.effect as ArtifactEffect]
-  if (!key) return null
-  if (isArtifactExpired(item, playerRealmId)) return null
-  return { key, value: realmFloorPower(item.grade) * ATTRIBUTE_NUMBERS.attrItemRatio }
-}
-
-/** 一项属性的一个来源：境界基础、属性实物、功法，或者「本身」（运） */
+/** 一项属性的一个来源：境界基础、机缘、属性实物、功法，或者「本身」（运） */
 export interface AttributeSource {
-  kind: 'realm' | 'item' | 'technique' | 'base'
+  kind: 'realm' | 'chance' | 'item' | 'technique' | 'base'
   label: string
   value: number
 }
@@ -122,67 +98,54 @@ export interface AttributeSource {
 /** playerAttributes 结果里的一项：属性表里的定义 + 总值、加成部分、各来源 */
 export interface AttributeEntry extends AttributeDef {
   total: number
-  /** 加成部分（实物 + 功法）；运没有加成，为 0 */
+  /** 加成部分（机缘 + 实物 + 功法）；运没有加成，为 0 */
   bonus: number
-  /** 各来源：境界基础一定有，实物、功法有加成才有；运只有「本身」 */
+  /** 各来源：境界基础一定有，机缘、实物、功法有加成才有；运只有「本身」 */
   sources: AttributeSource[]
 }
 
-/** 主角当前的属性：基础值、行囊里属性实物和属性型功法（已入门的，不论是否挂载）的加成、合计，运，以及按属性表逐项列出的来源明细 */
-export function playerAttributes(game: Pick<GameState, 'realm' | 'inventory'> & Partial<Pick<GameState, 'techniques' | 'luck'>>): {
-  base: Attributes
-  bonus: Attributes
-  total: Attributes
-  /** 运：单独的字段，不计入战力（combatPower 只看四项属性） */
+/** 主角当前的属性：战力（境界基础 + 机缘 + 属性实物 + 已入门的属性型功法，不论是否挂载）和运，以及按属性表逐项列出的来源明细 */
+export function playerAttributes(game: Pick<GameState, 'realm' | 'inventory'> & Partial<Pick<GameState, 'techniques' | 'luck' | 'powerBonus'>>): {
+  /** 境界基础值 */
+  base: number
+  /** 加成合计（机缘 + 实物 + 功法） */
+  bonus: number
+  /** 战力 = 境界基础值 + 加成 */
+  total: number
+  /** 运：不计入战力 */
   luck: number
-  /** 按 ATTRIBUTES 的顺序，每项属性一条，带总值、加成和来源（境界基础、属性实物、功法） */
+  /** 按 ATTRIBUTES 的顺序，每项属性一条，带总值、加成和来源（境界基础、机缘、属性实物、功法） */
   entries: AttributeEntry[]
 } {
-  const base = baseAttributes(game.realm)
-  const fromItems: Attributes = { atk: 0, def: 0, agi: 0, spi: 0 }
-  const fromTechniques: Attributes = { atk: 0, def: 0, agi: 0, spi: 0 }
-  for (const item of game.inventory) {
-    const b = attributeBonusOf(item, game.realm.realmId)
-    if (b) fromItems[b.key] += b.value
-  }
-  for (const tech of game.techniques ?? []) {
-    const b = techniqueAttributeBonus(tech)
-    if (b) fromTechniques[b.key] += b.value
-  }
-  const bonus: Attributes = {
-    atk: fromItems.atk + fromTechniques.atk,
-    def: fromItems.def + fromTechniques.def,
-    agi: fromItems.agi + fromTechniques.agi,
-    spi: fromItems.spi + fromTechniques.spi,
-  }
-  const total: Attributes = {
-    atk: base.atk + bonus.atk,
-    def: base.def + bonus.def,
-    agi: base.agi + bonus.agi,
-    spi: base.spi + bonus.spi,
-  }
+  const base = basePower(game.realm)
+  const fromChance = Math.max(0, game.powerBonus ?? 0)
+  let fromItems = 0
+  for (const item of game.inventory) fromItems += itemPowerBonus(item, game.realm.realmId)
+  let fromTechniques = 0
+  for (const tech of game.techniques ?? []) fromTechniques += techniquePowerBonus(tech)
+  const bonus = fromChance + fromItems + fromTechniques
+  const total = base + bonus
   const luck = game.luck ?? LUCK.neutral
   const entries = ATTRIBUTES.map((def): AttributeEntry => {
     if (def.id === 'luck') return { ...def, total: luck, bonus: 0, sources: [{ kind: 'base', label: '本身', value: luck }] }
-    const k = def.id
-    const sources: AttributeSource[] = [{ kind: 'realm', label: '境界', value: base[k] }]
-    if (fromItems[k] > 0) sources.push({ kind: 'item', label: '实物', value: fromItems[k] })
-    if (fromTechniques[k] > 0) sources.push({ kind: 'technique', label: '功法', value: fromTechniques[k] })
-    return { ...def, total: total[k], bonus: bonus[k], sources }
+    const sources: AttributeSource[] = [{ kind: 'realm', label: '境界', value: base }]
+    if (fromChance > 0) sources.push({ kind: 'chance', label: '机缘', value: fromChance })
+    if (fromItems > 0) sources.push({ kind: 'item', label: '实物', value: fromItems })
+    if (fromTechniques > 0) sources.push({ kind: 'technique', label: '功法', value: fromTechniques })
+    return { ...def, total, bonus, sources }
   })
   return { base, bonus, total, luck, entries }
 }
 
-/** 来源明细的一句话，如「境界 100 · 实物 +15 · 功法 +15」（第一项是基础，不带加号）；数字取整 */
+/** 主角当前的战力 = playerAttributes(game).total */
+export function playerPower(game: Parameters<typeof playerAttributes>[0]): number {
+  return playerAttributes(game).total
+}
+
+/** 来源明细的一句话，如「境界 100 · 机缘 +1 · 实物 +4 · 功法 +4」（第一项是基础，不带加号）；数字取整 */
 export function attributeSourceText(entry: Pick<AttributeEntry, 'sources'>): string {
   const n = (v: number) => Math.round(v).toLocaleString('zh-CN')
   return entry.sources.map((s, i) => `${s.label} ${i === 0 ? '' : '+'}${n(s.value)}`).join(' · ')
-}
-
-/** 战力 = 攻击 × 0.35 + 防御 × 0.25 + 身法 × 0.2 + 神识 × 0.2（运和别的不计入战力的属性不参与） */
-export function combatPower(attrs: Attributes): number {
-  const w = ATTRIBUTE_NUMBERS.powerWeights
-  return attrs.atk * w.atk + attrs.def * w.def + attrs.agi * w.agi + attrs.spi * w.spi
 }
 
 /** 敌人战力 = 敌人位置的境界基础值 × 随机(0.9–1.1)；敌人没有宝物。返回 [战力, 新随机数状态] */
@@ -192,11 +155,35 @@ export function enemyPower(position: RealmState, rng: number): [power: number, n
   return [basePower(position) * (lo + (hi - lo) * v), next]
 }
 
-/** 胜率 = clamp(1 / (1 + (1 / (r × homeBias))^k), minWinChance, 0.95)，r = 主角战力 / 敌人战力 */
-export function winChanceByPower(r: number): number {
-  if (!(r > 0)) return COMBAT.minWinChance
-  const raw = 1 / (1 + (1 / (r * ATTRIBUTE_NUMBERS.homeBias)) ** ATTRIBUTE_NUMBERS.winCurveK)
-  return Math.min(0.95, Math.max(COMBAT.minWinChance, raw))
+/** 基础胜率 = 0.5 × r^k（k = winCurveK，目前 1），r = 主角战力 / 敌人战力：战力相同 50%，战力翻倍正好 100%，可以超过 100%（不封顶）。r 不是正数时是 0 */
+export function baseWinChance(r: number): number {
+  if (!(r > 0)) return 0
+  return 0.5 * r ** ATTRIBUTE_NUMBERS.winCurveK
+}
+
+/**
+ * 「战力对比胜率」p：战力比 r 和大境界差 d（主角大境界序号 − 敌人大境界序号）对应的胜率，不含抉择和宝物加成，不截断（可以 ≥ 1）。
+ * 先按战力算基础胜率 base，再按大境界做除法——
+ * - d = 0（同一大境界）：没有压制，p = base，只看战力；
+ * - d < 0（对方高 |d| 个大境界）：p = base / realmSuppression^|d|；
+ * - d > 0（你高 d 个大境界）：对方的胜率同样做除法，base < 1 时 p = 1 − (1 − base) / realmSuppression^d；base ≥ 1 时 p = base，不再改变。
+ * p ≥ 1 时这场战斗直接写成胜利的故事，不安排抉择（见 combat 的 planBattle / resolveBattle）。
+ * 上下限（minWinChance、1）在加上抉择评级和宝物加成之后统一截断（见 combat 的 winChanceWithAnswers）。
+ */
+export function winChanceByPower(r: number, realmGap = 0): number {
+  const base = baseWinChance(r)
+  if (realmGap === 0) return base
+  const divisor = ATTRIBUTE_NUMBERS.realmSuppression ** Math.abs(realmGap)
+  if (realmGap < 0) return base / divisor
+  return base >= 1 ? base : 1 - (1 - base) / divisor
+}
+
+/** 大境界差：主角大境界序号 − 敌人大境界序号（同一大境界是 0；道境按大境界序号算） */
+export function realmGap(player: Pick<RealmState, 'realmId'>, enemy: Pick<RealmState, 'realmId'>): number {
+  const a = getRealm(player.realmId)
+  const b = getRealm(enemy.realmId)
+  if (!a || !b) throw new Error(`未知境界：${!a ? player.realmId : enemy.realmId}`)
+  return a.order - b.order
 }
 
 /** 实力对比的一句话，填进提示词的 power 变量；靠属性实物越阶时补一句「（你有宝物加持）」 */

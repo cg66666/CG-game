@@ -1,19 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { ARTIFACT_MODULES, artifactTriggerChance, newGame, rollArtifacts, type GameState, type Item } from '../../game'
+import { ARTIFACT_MODULES, artifactTriggerChance, newGame, rollArtifacts, upgradeSavedGame, type GameState, type Item } from '../../game'
 import { COMBAT, enemyRealmFor, resolveBattle, type BattlePlan } from '../combat'
 import {
   ATTRIBUTES,
   ATTRIBUTE_NUMBERS,
   LUCK,
-  attributeBonusOf,
   attributeSourceText,
   basePower,
-  baseAttributes,
-  combatPower,
+  baseWinChance,
   enemyPower,
+  itemPowerBonus,
   playerAttributes,
+  playerPower,
   powerComparisonText,
   realmFloorPower,
+  realmGap,
   winChanceByPower,
   type RealmState,
 } from '.'
@@ -25,13 +26,13 @@ const at = (realmId: string, stage = 0, daoSteps?: number): RealmState => ({
   ...(daoSteps ? { daoSteps } : {}),
 })
 
-const attrItem = (effect: Item['effect'], grade: string, id = 'x'): Item => ({
+const powerItem = (grade: string, id = 'x'): Item => ({
   id,
   name: '属性宝物',
   kind: '法宝',
-  description: '加属性',
+  description: '加战力',
   category: 'artifact',
-  effect,
+  effect: 'attrPower',
   grade,
   obtainedYear: 0,
 })
@@ -71,30 +72,25 @@ describe('basePower 境界基础值', () => {
   })
 })
 
-describe('基础属性与战力', () => {
-  it('基础属性四项都等于当前位置的境界基础值', () => {
-    expect(baseAttributes(at('xingchen', 2))).toEqual({ atk: basePower(at('xingchen', 2)), def: basePower(at('xingchen', 2)), agi: basePower(at('xingchen', 2)), spi: basePower(at('xingchen', 2)) })
+describe('战力 = 境界基础值 + 各来源加成', () => {
+  it('没有任何加成时战力就是当前位置的境界基础值', () => {
+    const a = playerAttributes(withItems([], at('xingchen', 2)))
+    expect(a.base).toBe(basePower(at('xingchen', 2)))
+    expect(a.bonus).toBe(0)
+    expect(a.total).toBe(a.base)
+    expect(playerPower(withItems([]))).toBe(100)
   })
 
-  it('战力 = 攻击 × 0.35 + 防御 × 0.25 + 身法 × 0.2 + 神识 × 0.2', () => {
-    expect(combatPower({ atk: 100, def: 200, agi: 300, spi: 400 })).toBeCloseTo(35 + 50 + 60 + 80)
-    // 四项相等时战力 = 基础值
-    expect(combatPower(baseAttributes(at('lianti', 0)))).toBeCloseTo(100)
-    const w = ATTRIBUTE_NUMBERS.powerWeights
-    expect(w.atk + w.def + w.agi + w.spi).toBeCloseTo(1)
-  })
-
-  it('没有宝物时 playerAttributes 的加成为 0', () => {
-    const a = playerAttributes(withItems([]))
-    expect(a.bonus).toEqual({ atk: 0, def: 0, agi: 0, spi: 0 })
-    expect(a.total).toEqual(a.base)
+  it('系数：属性实物 0.0375（原来 0.15 × 平均权重 0.25）', () => {
+    expect(ATTRIBUTE_NUMBERS.attrItemRatio).toBeCloseTo(0.15 * 0.25, 10)
+    expect('powerWeights' in ATTRIBUTE_NUMBERS).toBe(false)
   })
 })
 
-describe('属性实物', () => {
+describe('属性实物（effect = attrPower，常驻提升战力）', () => {
   it('归属常驻模块，不需要触发（触发概率 0，rollArtifacts 不掷它）', () => {
-    for (const e of ['attrAtk', 'attrDef', 'attrAgi', 'attrSpi'] as const) expect(ARTIFACT_MODULES[e]).toBe('passive')
-    const item = attrItem('attrAtk', 'xingchen')
+    expect(ARTIFACT_MODULES.attrPower).toBe('passive')
+    const item = powerItem('xingchen')
     expect(artifactTriggerChance(item, 'lianti')).toBe(0)
     const g = withItems([item])
     for (const m of ['combat', 'meditation', 'social'] as const) {
@@ -104,72 +100,166 @@ describe('属性实物', () => {
     }
   })
 
-  it('加成 = 品级大境界第一个小境界的基础值 × 0.15，加在对应属性上', () => {
-    const g = withItems([attrItem('attrAtk', 'xingchen'), attrItem('attrDef', 'riyue', 'b'), attrItem('attrAgi', 'lianti', 'c'), attrItem('attrSpi', 'tianren', 'd')])
+  it('加成 = 品级大境界第一个小境界的基础值 × 0.0375，直接加在战力上', () => {
+    const g = withItems([powerItem('xingchen'), powerItem('riyue', 'b'), powerItem('lianti', 'c'), powerItem('tianren', 'd')])
     const a = playerAttributes(g)
-    expect(a.bonus.atk).toBeCloseTo(400 * 0.15)
-    expect(a.bonus.def).toBeCloseTo(1600 * 0.15)
-    expect(a.bonus.agi).toBeCloseTo(100 * 0.15)
-    expect(a.bonus.spi).toBeCloseTo(6400 * 0.15)
-    expect(a.total.atk).toBeCloseTo(100 + 60)
+    expect(a.bonus).toBeCloseTo((400 + 1600 + 100 + 6400) * 0.0375, 9)
+    expect(a.total).toBeCloseTo(100 + a.bonus, 9)
   })
 
-  it('品级越高加成越多：相对主角当前大境界第一个小境界，高 1 个约 +60%、高 2 个 +240%、高 3 个 +960%', () => {
+  it('品级越高加成越多：相对主角当前大境界第一个小境界，同品级 +3.75%、高 1 个 +15%、高 2 个 +60%、高 3 个 +240%', () => {
     const floor = realmFloorPower('lianti')
-    const bonus = (grade: string) => attributeBonusOf(attrItem('attrAtk', grade), 'lianti')!.value / floor
-    expect(bonus('lianti')).toBeCloseTo(0.15)
-    expect(bonus('xingchen')).toBeCloseTo(0.6)
-    expect(bonus('riyue')).toBeCloseTo(2.4)
-    expect(bonus('tianren')).toBeCloseTo(9.6)
+    const bonus = (grade: string) => itemPowerBonus(powerItem(grade), 'lianti') / floor
+    expect(bonus('lianti')).toBeCloseTo(0.0375)
+    expect(bonus('xingchen')).toBeCloseTo(0.15)
+    expect(bonus('riyue')).toBeCloseTo(0.6)
+    expect(bonus('tianren')).toBeCloseTo(2.4)
   })
 
-  it('同一属性多件叠加；非属性实物、消耗品不加成', () => {
+  it('多件叠加；非属性实物、消耗品、没有效果的物品不加成', () => {
     const g = withItems([
-      attrItem('attrAtk', 'xingchen', 'a'),
-      attrItem('attrAtk', 'xingchen', 'b'),
-      attrItem('combatWin', 'tianren', 'c'),
-      { ...attrItem('attrAtk', 'tianren', 'd'), category: 'consumable' },
-      attrItem(null, 'tianren', 'e'),
+      powerItem('xingchen', 'a'),
+      powerItem('xingchen', 'b'),
+      { ...powerItem('tianren', 'c'), effect: 'combatWin' },
+      { ...powerItem('tianren', 'd'), category: 'consumable' },
+      { ...powerItem('tianren', 'e'), effect: null },
     ])
-    expect(playerAttributes(g).bonus.atk).toBeCloseTo(120)
+    expect(playerAttributes(g).bonus).toBeCloseTo(30)
   })
 
   it('低于主角大境界的失效', () => {
-    const g = withItems([attrItem('attrAtk', 'lianti')], at('xingchen'))
-    expect(attributeBonusOf(attrItem('attrAtk', 'lianti'), 'xingchen')).toBeNull()
-    expect(playerAttributes(g).bonus.atk).toBe(0)
+    const g = withItems([powerItem('lianti')], at('xingchen'))
+    expect(itemPowerBonus(powerItem('lianti'), 'xingchen')).toBe(0)
+    expect(playerAttributes(g).bonus).toBe(0)
     // 主角突破后，原来有效的同品级物品仍有效、更低的才失效
-    expect(attributeBonusOf(attrItem('attrAtk', 'xingchen'), 'xingchen')).not.toBeNull()
+    expect(itemPowerBonus(powerItem('xingchen'), 'xingchen')).toBeGreaterThan(0)
   })
 })
 
-describe('胜率曲线', () => {
-  it('关键点：相当约 64%；对方高 1 / 2 / 3 个小境界约 47% / 31% / 18%；对方低 1 个小境界约 78%（五段大境界，每段 ×2^(1/4)）', () => {
-    const step = 2 ** (1 / 4)
-    expect(winChanceByPower(1)).toBeCloseTo(0.64, 2)
-    expect(winChanceByPower(1 / step)).toBeCloseTo(0.47, 2)
-    expect(Math.abs(winChanceByPower(1 / step ** 2) - 0.31)).toBeLessThan(0.01)
-    expect(winChanceByPower(1 / step ** 3)).toBeCloseTo(0.18, 2)
-    expect(winChanceByPower(step)).toBeCloseTo(0.78, 2)
+describe('胜率：和战力直接挂钩（基础胜率线性、可以超过 100%），只有大境界不同才有压制', () => {
+  const r5 = (a: number, b: number) => basePower(at('xingchen', a)) / basePower(at('xingchen', b)) // 五段小境界，每段 ×2^(1/4)
+
+  it('基础胜率 = 0.5 × r（k = 1）：战力相同 50%，战力翻倍正好 100%，可以超过 100%，不封顶；没有主场偏向', () => {
+    expect(baseWinChance(1)).toBe(0.5)
+    expect(baseWinChance(2)).toBe(1)
+    expect(baseWinChance(3)).toBe(1.5)
+    for (const r of [0.1, 0.5, 0.8, 1.3, 7]) {
+      expect(baseWinChance(r)).toBeCloseTo(0.5 * r, 12)
+      expect(winChanceByPower(r)).toBeCloseTo(0.5 * r, 12) // 同大境界（d = 0）没有压制
+    }
+    expect('homeBias' in ATTRIBUTE_NUMBERS).toBe(false)
+    expect(ATTRIBUTE_NUMBERS.winCurveK).toBe(1)
+    expect(ATTRIBUTE_NUMBERS.realmSuppression).toBe(3)
   })
 
-  it('公式：1 / (1 + (1 / (r × 1.15))^4)，并限制在 [0.05, 0.95]', () => {
-    for (const r of [0.8, 1, 1.3]) {
-      expect(winChanceByPower(r)).toBeCloseTo(1 / (1 + (1 / (r * 1.15)) ** 4), 10)
-    }
-    expect(winChanceByPower(0.01)).toBe(COMBAT.minWinChance)
-    expect(winChanceByPower(100)).toBe(0.95)
-    expect(winChanceByPower(0)).toBe(COMBAT.minWinChance)
-    expect(winChanceByPower(Number.NaN)).toBe(COMBAT.minWinChance)
+  it('这里不截断：下限 minWinChance 和上限 1 在加上抉择评级、宝物加成之后统一截断（见 winChanceWithAnswers）', () => {
+    expect(winChanceByPower(0.01)).toBeLessThan(COMBAT.minWinChance)
+    expect(winChanceByPower(100)).toBe(50)
+    expect(COMBAT.maxWinChance).toBe(1)
+    expect(winChanceByPower(0)).toBe(0)
+    expect(winChanceByPower(Number.NaN)).toBe(0)
+    expect(winChanceByPower(-1)).toBe(0)
   })
 
-  it('r 越大胜率越高（单调）', () => {
-    let prev = 0
-    for (let r = 0.1; r < 3; r += 0.1) {
-      const w = winChanceByPower(r)
-      expect(w).toBeGreaterThanOrEqual(prev)
-      prev = w
+  it('同一大境界里（五段小境界）：高 1 / 2 / 3 个小境界约 42% / 35% / 30%；低 1 / 2 / 3 个约 59% / 71% / 84%；低 4 个（初期对圆满）正好 100%，开始直接胜利', () => {
+    expect(winChanceByPower(r5(0, 1))).toBeCloseTo(0.5 / 2 ** (1 / 4), 10) // 0.4204
+    expect(winChanceByPower(r5(0, 2))).toBeCloseTo(0.5 / 2 ** (2 / 4), 10) // 0.3536
+    expect(winChanceByPower(r5(0, 3))).toBeCloseTo(0.5 / 2 ** (3 / 4), 10) // 0.2973
+    expect(winChanceByPower(r5(1, 0))).toBeCloseTo(0.5 * 2 ** (1 / 4), 10) // 0.5946
+    expect(winChanceByPower(r5(2, 0))).toBeCloseTo(0.5 * 2 ** (2 / 4), 10) // 0.7071
+    expect(winChanceByPower(r5(3, 0))).toBeCloseTo(0.5 * 2 ** (3 / 4), 10) // 0.8409
+    expect(winChanceByPower(r5(4, 0))).toBeGreaterThanOrEqual(1)
+    expect(winChanceByPower(r5(4, 0))).toBeCloseTo(1, 12)
+    // 炼体九段：一境对九境（低 8 个小境界）正好 100%，低 7 个约 92%
+    const r9 = (a: number, b: number) => basePower(at('lianti', a)) / basePower(at('lianti', b))
+    expect(winChanceByPower(r9(8, 0))).toBeCloseTo(1, 12)
+    expect(winChanceByPower(r9(7, 0))).toBeCloseTo(0.5 * 2 ** (7 / 8), 10)
+  })
+
+  it('大境界压制：先按战力算基础胜率，再做除法；战力相同时对方高 1 个大境界约 16.7%、高 2 个约 5.6%，你高 1 个约 83.3%、高 2 个约 94.4%', () => {
+    expect(winChanceByPower(1, -1)).toBeCloseTo(0.5 / 3, 12)
+    expect(winChanceByPower(1, -2)).toBeCloseTo(0.5 / 9, 12)
+    expect(winChanceByPower(1, 1)).toBeCloseTo(1 - 0.5 / 3, 12)
+    expect(winChanceByPower(1, 2)).toBeCloseTo(1 - 0.5 / 9, 12)
+    expect(winChanceByPower(1, -1)).toBeCloseTo(0.1667, 4)
+    expect(winChanceByPower(1, -2)).toBeCloseTo(0.0556, 4)
+    expect(winChanceByPower(1, 1)).toBeCloseTo(0.8333, 4)
+    expect(winChanceByPower(1, 2)).toBeCloseTo(0.9444, 4)
+    // 战力不同：先算 base = 0.5 r，再除以 3^|d|（对方高）；你高时 base < 1 让对方的胜率除以 3^d
+    for (const r of [0.25, 0.85, 1.45, 1.9]) {
+      const base = 0.5 * r
+      expect(winChanceByPower(r, -1)).toBeCloseTo(base / 3, 12)
+      expect(winChanceByPower(r, -2)).toBeCloseTo(base / 9, 12)
+      expect(winChanceByPower(r, 1)).toBeCloseTo(1 - (1 - base) / 3, 12)
+      expect(winChanceByPower(r, 3)).toBeCloseTo(1 - (1 - base) / 27, 12)
     }
+    // 你高大境界且 base ≥ 1：不再改变（不会因为除法变小）
+    expect(winChanceByPower(2, 1)).toBe(1)
+    expect(winChanceByPower(3, 1)).toBe(1.5)
+    expect(winChanceByPower(4, 2)).toBe(2)
+    // 对方高大境界时 base ≥ 1 也照样除：r = 4 → 2 ÷ 3 = 66.7%；r = 8 → 4 ÷ 3 仍 ≥ 1
+    expect(winChanceByPower(4, -1)).toBeCloseTo(2 / 3, 12)
+    expect(winChanceByPower(8, -1)).toBeGreaterThanOrEqual(1)
+    // 同一大境界 d = 0，没有任何压制，只看战力
+    expect(winChanceByPower(0.7, 0)).toBe(baseWinChance(0.7))
+    // base < 1 时在 d 变化的交界处连续：base 刚到 1 时你高大境界的 p 也是 1
+    expect(winChanceByPower(1.999999, 1)).toBeCloseTo(1, 5)
+  })
+
+  it('realmGap = 主角大境界序号 − 敌人大境界序号；道境按大境界序号算', () => {
+    expect(realmGap(at('lianti'), at('lianti', 8))).toBe(0)
+    expect(realmGap(at('lianti'), at('xingchen'))).toBe(-1)
+    expect(realmGap(at('tianren'), at('lianti'))).toBe(3)
+    expect(realmGap(at('dao', 0, 9), at('shen'))).toBe(1)
+    expect(() => realmGap(at('lianti'), at('nope'))).toThrow()
+  })
+
+  it('r 越大胜率越高（单调，不递减），除法不改变单调性', () => {
+    for (const d of [-2, -1, 0, 1, 2]) {
+      let prev = 0
+      for (let r = 0.1; r < 6; r += 0.1) {
+        const w = winChanceByPower(r, d)
+        expect(w).toBeGreaterThanOrEqual(prev)
+        prev = w
+      }
+    }
+  })
+})
+
+describe('敌人战力', () => {
+  it('= 敌人位置的境界基础值 × 随机(0.9–1.1)，同一随机数状态结果相同，并推进随机数状态', () => {
+    const pos = at('xingchen', 2)
+    let rng = 123
+    let lo = Infinity
+    let hi = 0
+    for (let i = 0; i < 2000; i++) {
+      const [p, next] = enemyPower(pos, rng)
+      rng = next
+      lo = Math.min(lo, p / basePower(pos))
+      hi = Math.max(hi, p / basePower(pos))
+    }
+    expect(lo).toBeGreaterThanOrEqual(0.9)
+    expect(hi).toBeLessThanOrEqual(1.1)
+    expect(lo).toBeLessThan(0.91)
+    expect(hi).toBeGreaterThan(1.09)
+    expect(enemyPower(pos, 7)).toEqual(enemyPower(pos, 7))
+    expect(enemyPower(pos, 7)[1]).not.toBe(7)
+  })
+})
+
+describe('power 变量：实力对比的描述', () => {
+  it('按 r 分档', () => {
+    expect(powerComparisonText(1.25, false)).toBe('你的实力明显占优')
+    expect(powerComparisonText(1.05, false)).toBe('你的实力稍占上风')
+    expect(powerComparisonText(1.0, false)).toBe('双方势均力敌')
+    expect(powerComparisonText(0.95, false)).toBe('双方势均力敌')
+    expect(powerComparisonText(0.9, false)).toBe('对方实力更强')
+    expect(powerComparisonText(0.75, false)).toBe('对方实力更强')
+    expect(powerComparisonText(0.74, false)).toBe('对方远强于你')
+  })
+
+  it('靠宝物时补一句「（你有宝物加持）」', () => {
+    expect(powerComparisonText(1.1, true)).toBe('你的实力稍占上风（你有宝物加持）')
   })
 })
 
@@ -228,34 +318,50 @@ describe('越阶战斗：属性实物的效果', () => {
     }
   }
   const winRate = (g: GameState) => {
-    let s = g
+    let st = g
     let wins = 0
     const n = 6000
     for (let i = 0; i < n; i++) {
-      const r = resolveBattle(enemyPlan(), [], s)
-      s = r.game
+      const r = resolveBattle(enemyPlan(), [], st)
+      st = r.game
       if (r.outcome === 'win') wins++
     }
     return wins / n
   }
 
-  it('没有宝物、或只有同品级的实物：打不过下一个大境界（胜率触底）', () => {
+  it('典型胜率：战力相同、同大境界 50%；没有宝物打下一个大境界（r = 0.25，对方高一个大境界）约 4%，被下限截断到 5%', () => {
+    expect(winChanceByPower(1)).toBe(0.5)
+    expect(winChanceByPower(100 / 400, -1)).toBeCloseTo(0.125 / 3, 12)
     expect(winRate(player([]))).toBeLessThan(0.08)
-    // 同品级：攻击 +15，战力 +5
-    expect(winRate(player([attrItem('attrAtk', 'lianti')]))).toBeLessThan(0.08)
   })
 
-  it('有高 3 个大境界的属性实物：胜率明显提高', () => {
-    // 攻击 +960：战力 100 + 960×0.35 = 436，对 400 的敌人 r ≈ 1.09
-    const g = player([attrItem('attrAtk', 'tianren')])
-    const expected = winChanceByPower(436 / 400)
+  it('同品级的属性实物撑不起越阶：战力只 +3.75，打下一个大境界胜率仍触底', () => {
+    expect(winChanceByPower(103.75 / 400, -1)).toBeLessThan(COMBAT.minWinChance)
+    expect(winRate(player([powerItem('lianti')]))).toBeLessThan(0.08)
+  })
+
+  it('有高 3 个大境界的属性实物（+240% 战力）：战力追到 340（r = 0.85，基础 42.5%），对方高一个大境界要除以 3，胜率约 14%', () => {
+    const g = player([powerItem('tianren')])
+    expect(playerPower(g)).toBeCloseTo(340, 9)
+    const expected = winChanceByPower(340 / 400, -1)
+    expect(expected).toBeCloseTo(0.425 / 3, 12)
+    expect(expected).toBeGreaterThan(0.14)
+    expect(expected).toBeLessThan(0.15)
+    expect(winChanceByPower(340 / 400)).toBeCloseTo(0.425, 12) // 没有压制时是 42.5%
     expect(winRate(g)).toBeCloseTo(expected, 1)
-    expect(winRate(g)).toBeGreaterThan(0.5)
+    expect(winRate(g)).toBeGreaterThan(winRate(player([powerItem('lianti')])) + 0.04)
   })
 
-  it('多件不同属性的高品级实物叠加，战力更高、胜率更高', () => {
-    const one = winRate(player([attrItem('attrAtk', 'tianren')]))
-    const two = winRate(player([attrItem('attrAtk', 'tianren'), attrItem('attrDef', 'tianren', 'b')]))
+  it('两件高 3 个大境界的实物（战力 580，r = 1.45）：基础 72.5%，除以 3 后约 24%', () => {
+    const g = player([powerItem('tianren'), powerItem('tianren', 'b')])
+    expect(playerPower(g)).toBeCloseTo(580, 9)
+    expect(winChanceByPower(580 / 400, -1)).toBeCloseTo(0.725 / 3, 12)
+    expect(winRate(g)).toBeCloseTo(winChanceByPower(580 / 400, -1), 1)
+  })
+
+  it('多件高品级实物叠加，战力更高、胜率更高', () => {
+    const one = winRate(player([powerItem('tianren')]))
+    const two = winRate(player([powerItem('tianren'), powerItem('tianren', 'b')]))
     expect(two).toBeGreaterThan(one)
   })
 
@@ -267,15 +373,15 @@ describe('越阶战斗：属性实物的效果', () => {
 describe('统一属性表 ATTRIBUTES', () => {
   const g = newGame('attr-table')
 
-  it('每项写明 id、名称、是否计入战力、说明：四项战斗属性计入战力，运不计入', () => {
-    expect(ATTRIBUTES.map((a) => a.id)).toEqual(['atk', 'def', 'agi', 'spi', 'luck'])
+  it('只剩战力和运两项：每项写明 id、名称、是否计入战力、说明；战力计入，运不计入', () => {
+    expect(ATTRIBUTES.map((a) => a.id)).toEqual(['power', 'luck'])
     for (const a of ATTRIBUTES) {
       expect(a.name.length).toBeGreaterThan(0)
       expect(a.desc.length).toBeGreaterThan(0)
       expect(a.inPower).toBe(a.id !== 'luck')
     }
+    expect(ATTRIBUTES.find((a) => a.id === 'power')).toMatchObject({ name: '战力', inPower: true })
     expect(ATTRIBUTES.find((a) => a.id === 'luck')).toEqual({ id: 'luck', name: '运', inPower: false, desc: '游历中遇小机缘会消耗' })
-    expect(new Set(ATTRIBUTES.map((a) => a.id)).size).toBe(ATTRIBUTES.length)
   })
 
   it('ATTRIBUTES 里每一项都能在 playerAttributes 的结果里找到（按表的顺序，一一对应）', () => {
@@ -293,35 +399,63 @@ describe('统一属性表 ATTRIBUTES', () => {
     expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50 })
     expect(g.luck).toBeGreaterThanOrEqual(LUCK.startRange[0])
     expect(g.luck).toBeLessThanOrEqual(LUCK.startRange[1])
-    expect(playerAttributes({ ...g, luck: 0 }).total).toEqual(playerAttributes({ ...g, luck: 100 }).total)
+    expect(playerAttributes({ ...g, luck: 0 }).total).toBe(playerAttributes({ ...g, luck: 100 }).total)
     expect(playerAttributes({ realm: g.realm, inventory: [] }).luck).toBe(50)
-    // 战力只看四项属性
     const p = playerAttributes(g)
-    expect(combatPower(p.total)).toBeCloseTo(p.entries.filter((e) => e.inPower).reduce((s, e) => s + e.total * ATTRIBUTE_NUMBERS.powerWeights[e.id as 'atk'], 0), 6)
+    expect(p.entries.find((e) => e.id === 'power')!.total).toBe(p.total)
   })
 
-  it('来源明细：境界基础、属性实物、功法分开列出，加起来等于总值', () => {
-    const item: Item = { id: 'i1', name: '护身符', kind: '法宝', description: '', category: 'artifact', effect: 'attrDef', grade: 'lianti', obtainedYear: 0 }
+  it('来源明细：境界基础、机缘、属性实物、功法分开列出，加起来等于战力', () => {
     const tech = {
-      id: 't1', name: '金钟罩', kind: '体修', description: '', grade: 'lianti', type: 'attribute' as const, effect: 'attrDef' as const,
-      compatibility: 1, level: 1 as const, exp: 0, mounted: false, obtainedYear: 0,
+      id: 't1', name: '金钟罩', kind: '体修', description: '', grade: 'lianti', type: 'attribute' as const, effect: 'attrPower' as const,
+      compatibility: 1, level: 4 as const, exp: 0, mounted: false, obtainedYear: 0,
     }
-    const r = playerAttributes({ ...g, inventory: [item], techniques: [tech] })
-    const def = r.entries.find((e) => e.id === 'def')!
-    expect(def.sources.map((s) => s.kind)).toEqual(['realm', 'item', 'technique'])
-    expect(def.sources[0]!.value).toBe(100)
-    expect(def.sources[1]!.value).toBeCloseTo(15, 6) // 100 × 0.15
-    expect(def.sources[2]!.value).toBeCloseTo(15, 6) // 100 × 0.3 × 0.5（入门的系数）
-    expect(def.sources.reduce((s, x) => s + x.value, 0)).toBeCloseTo(def.total, 6)
-    expect(def.bonus).toBeCloseTo(30, 6)
-    expect(attributeSourceText(def)).toBe('境界 100 · 实物 +15 · 功法 +15')
+    const r = playerAttributes({ ...g, inventory: [powerItem('xingchen')], techniques: [tech], powerBonus: 1 })
+    const power = r.entries.find((e) => e.id === 'power')!
+    expect(power.sources.map((s) => s.kind)).toEqual(['realm', 'chance', 'item', 'technique'])
+    expect(power.sources[0]!.value).toBe(100)
+    expect(power.sources[1]!.value).toBe(1)
+    expect(power.sources[2]!.value).toBeCloseTo(15, 9) // 400 × 0.0375
+    expect(power.sources[3]!.value).toBeCloseTo(7.5, 9) // 100 × 0.075 × 圆满系数 1
+    expect(power.sources.reduce((s, x) => s + x.value, 0)).toBeCloseTo(power.total, 9)
+    expect(power.bonus).toBeCloseTo(23.5, 9)
+    expect(attributeSourceText(power)).toBe('境界 100 · 机缘 +1 · 实物 +15 · 功法 +8')
     // 没有加成的只有境界一项
-    const atk = r.entries.find((e) => e.id === 'atk')!
-    expect(atk.sources.map((s) => s.kind)).toEqual(['realm'])
-    expect(attributeSourceText(atk)).toBe('境界 100')
+    const plain = playerAttributes(g).entries.find((e) => e.id === 'power')!
+    expect(plain.sources.map((s) => s.kind)).toEqual(['realm'])
+    expect(attributeSourceText(plain)).toBe('境界 100')
     // 运只有「本身」
     expect(attributeSourceText(r.entries.find((e) => e.id === 'luck')!)).toBe(`本身 ${g.luck}`)
-    // 老字段照旧
-    expect(r.total.def).toBeCloseTo(def.total, 6)
+  })
+})
+
+describe('迁移：四项属性合并成战力', () => {
+  const old = (over: Record<string, unknown>) => ({ ...newGame('mig-power'), ...over }) as never
+
+  it('旧物品和旧功法里的 attrAtk / attrDef / attrAgi / attrSpi 都改成 attrPower', () => {
+    const items = (['attrAtk', 'attrDef', 'attrAgi', 'attrSpi'] as const).map((e, i) => ({ ...powerItem('lianti', `i${i}`), effect: e }))
+    const techItem = { ...powerItem('lianti', 'ti'), effect: 'technique', techniqueEffect: 'attrDef' }
+    const tech = { id: 't', name: '旧功法', kind: '心法', description: '', grade: 'lianti', type: 'attribute', effect: 'attrSpi', compatibility: 1, level: 2, exp: 0, mounted: false, obtainedYear: 0 }
+    const up = upgradeSavedGame(old({ inventory: [...items, techItem, { ...powerItem('lianti', 'keep'), effect: 'combatWin' }], techniques: [tech] }))
+    expect(up.inventory.slice(0, 4).map((i) => i.effect)).toEqual(['attrPower', 'attrPower', 'attrPower', 'attrPower'])
+    expect(up.inventory[4]).toMatchObject({ effect: 'technique', techniqueEffect: 'attrPower' })
+    expect(up.inventory[5]!.effect).toBe('combatWin')
+    expect(up.techniques[0]!.effect).toBe('attrPower')
+    // 旧属性实物的战力加成按新系数算
+    expect(playerAttributes(up).bonus).toBeGreaterThan(0)
+  })
+
+  it('旧的 attrBonus 按原权重折算成 powerBonus（攻击 0.35 / 防御 0.25 / 身法 0.2 / 神识 0.2），四舍五入；旧字段去掉', () => {
+    const up = upgradeSavedGame(old({ attrBonus: { atk: 3, def: 6, agi: 0, spi: 0 } }))
+    expect(up.powerBonus).toBe(Math.round(3 * 0.35 + 6 * 0.25)) // 3
+    expect('attrBonus' in up).toBe(false)
+    expect(upgradeSavedGame(old({ attrBonus: { atk: 10, def: 10, agi: 10, spi: 10 } })).powerBonus).toBe(10)
+    expect(upgradeSavedGame(old({ attrBonus: { atk: -4, def: Number.NaN } })).powerBonus).toBe(0)
+  })
+
+  it('没有旧字段补 0，已有 powerBonus 保留；新游戏为 0', () => {
+    expect(newGame('x').powerBonus).toBe(0)
+    expect(upgradeSavedGame(old({ powerBonus: undefined })).powerBonus).toBe(0)
+    expect(upgradeSavedGame(old({ powerBonus: 7 })).powerBonus).toBe(7)
   })
 })
