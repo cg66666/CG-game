@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
+  MAP_DETAIL_RETRY,
   REALM_NUMBERS,
   cellKnowledge,
   cellPathText,
@@ -11,11 +12,12 @@ import {
   locationLabel,
   scaleName,
   travelEstimate,
+  type DetailFailure,
   type GeoCell,
   type GeoMap,
   type GeoRegion,
 } from '@cg-game/engine'
-import { useGameStore } from '../game/store'
+import { useGameStore, type MapDetailState } from '../game/store'
 import { canTravelNow, retryDetail, runMapTasks, travel } from '../map/flow'
 import { fitView, pickAt, terrainFill, toPoints, viewOf, type View } from '../map/layout'
 
@@ -131,34 +133,80 @@ function TravelInfo({ cellId }: { cellId: string }) {
 }
 
 /**
- * 信息卡里的描述：没去过的地方只写「尚未踏足，不知详情」（特点也不透露）；
- * 去过的地方显示描述；详细描述还没生成时显示「正在打听……」，失败了给重试按钮。
+ * 描述的显示（信息卡和「当前所在」共用）：没去过的地方只写「尚未踏足，不知详情」（特点也不透露）；
+ * 去过的地方显示描述；详细描述还没生成时显示「正在打听……」（失败了会自动重试）；
+ * 失败满次数才显示「打听未果」和重试按钮；没有在打听也没有失败记录（比如还没配置 LLM）给一个手动打听的按钮。
  */
-function CellDescription({ know, pending, failed }: { know: ReturnType<typeof cellKnowledge>; pending: boolean; failed: boolean }) {
+function CellDescription({ know, pending, failure }: { know: ReturnType<typeof cellKnowledge>; pending: boolean; failure: DetailFailure | undefined }) {
   const CLS = 'm-0 text-xs leading-relaxed text-ink-soft'
+  const retryBtn = (label: string) => (
+    <button
+      type="button"
+      onClick={() => retryDetail(know.detailKey!)}
+      className="text-cinnabar underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-gold"
+    >
+      {label}
+    </button>
+  )
   if (!know.known) return <p className={CLS}>尚未踏足，不知详情。</p>
   if (know.text) return <p className={CLS}>{know.text}</p>
   if (know.slot === 'description' || !know.detailKey) return <p className={CLS}>尚无描述。</p>
-  if (failed && !pending) {
+  if (failure && failure.count >= MAP_DETAIL_RETRY.maxFailures && !pending) {
     return (
       <p className={CLS}>
-        打听未果。{' '}
-        <button
-          type="button"
-          onClick={() => retryDetail(know.detailKey!)}
-          className="text-cinnabar underline underline-offset-2 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-gold"
-        >
-          重试
-        </button>
+        打听未果{failure.error ? `（${failure.error}）` : ''}。{retryBtn('重试')}
       </p>
     )
   }
+  if (pending || failure) {
+    return (
+      <p className={CLS} role="status">
+        正在打听……
+      </p>
+    )
+  }
+  return <p className={CLS}>还没有打听到。{retryBtn('打听')}</p>
+}
+
+/** 地图下方的「当前所在」：从小到大依次列出当前地点、所在乡野、所在郡县的名字、地形和描述，可折叠，默认展开地点和乡野 */
+function CurrentPlace({ game, mapDetail }: { game: Parameters<typeof locationChain>[0]; mapDetail: MapDetailState }) {
+  const chain = locationChain(game)
+  const [open, setOpen] = useState<Record<number, boolean>>({})
   return (
-    <p className={CLS} role="status">
-      正在打听……
-    </p>
+    <section aria-label="当前所在" data-testid="current-place" className="flex flex-col gap-1.5">
+      <h3 className="m-0 font-serif-cn text-xs tracking-[0.3em] text-ink-soft">当前所在</h3>
+      {chain.map(({ cell, region }, i) => {
+        const know = cellKnowledge(game, cell)
+        const isOpen = open[i] ?? i < 2
+        return (
+          <div key={cell.id} className="flex flex-col gap-1 rounded-sm border border-line bg-paper px-3 py-2" data-testid="current-place-item">
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => setOpen((o) => ({ ...o, [i]: !isOpen }))}
+              className="flex min-h-9 items-center gap-1.5 text-left text-xs tracking-wider text-ink-soft focus-visible:outline-2 focus-visible:outline-gold"
+            >
+              <span aria-hidden className="w-3 text-center">
+                {isOpen ? '▾' : '▸'}
+              </span>
+              <span>{scaleName(region.level - 1)}</span>
+              <span className="font-serif-cn text-sm text-ink">{cell.name}</span>
+              <span className="rounded-sm border border-line px-1.5 py-0.5">{cell.terrain}</span>
+            </button>
+            {isOpen && (
+              <div className="pl-4">
+                <CellDescription know={know} pending={!!know.detailKey && mapDetail.pending.includes(know.detailKey)} failure={know.detailKey ? mapDetail.failed[know.detailKey] : undefined} />
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </section>
   )
 }
+
+/** 信息卡里「所在乡野」那一行：按可见规则，看不到的写「尚未踏足」 */
+const areaText = (k: ReturnType<typeof cellKnowledge>): string => (!k.known ? '尚未踏足' : (k.text ?? '正在打听……'))
 
 const CHIP = (active: boolean) =>
   `min-h-9 rounded-sm border px-2 text-xs tracking-wider focus-visible:outline-2 focus-visible:outline-gold ${
@@ -488,12 +536,17 @@ export function MapPanel() {
             <CellDescription
               know={know}
               pending={!!know.detailKey && mapDetail.pending.includes(know.detailKey)}
-              failed={!!know.detailKey && mapDetail.failed.includes(know.detailKey)}
+              failure={know.detailKey ? mapDetail.failed[know.detailKey] : undefined}
             />
           )}
           <p className="m-0 text-xs leading-relaxed text-ink-soft" data-testid="cell-path">
             所属：{cellPathText(selected)}
           </p>
+          {selectedIsLeaf && selected.region.parentCell && (
+            <p className="m-0 text-xs leading-relaxed text-ink-soft" data-testid="cell-area">
+              所在{scaleName(selected.region.level)}：{selected.region.parentCell.name}——{areaText(cellKnowledge(game, selected.region.parentCell))}
+            </p>
+          )}
           {selectedIsLeaf ? (
             selected.id === here.cell.id ? (
               <span className="self-start rounded-sm border border-cinnabar px-2 py-1 text-xs tracking-widest text-cinnabar">你在这里</span>
@@ -519,6 +572,8 @@ export function MapPanel() {
           )}
         </section>
       )}
+
+      <CurrentPlace game={game} mapDetail={mapDetail} />
 
       <section aria-label="可前往的地点" className="flex flex-col gap-1.5">
         <h3 className="m-0 font-serif-cn text-xs tracking-[0.3em] text-ink-soft">本地地点</h3>

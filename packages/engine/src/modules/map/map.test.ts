@@ -24,7 +24,11 @@ import {
   applyTask,
   cellKnowledge,
   detailKey,
+  detailNotices,
   detailTasks,
+  recordDetailFailure,
+  scheduleDetailRetries,
+  MAP_DETAIL_RETRY,
   detailsSchemaFor,
   planDetailTask,
   visitedSet,
@@ -58,6 +62,7 @@ import {
   travelTo,
   travelYearsPerHop,
   worldSchemaFor,
+  type DetailFailures,
   type GeoCell,
   type GeoMap,
   type MapAiShape,
@@ -1064,6 +1069,93 @@ describe('详细描述：visited、懒加载任务、可见规则', () => {
     const up = upgradeSavedGame({ ...g1, map: bare } as never)
     expect(up.map!.visited).toEqual([])
     expect(visitedSet(up).has(here.cell.id)).toBe(true)
+  })
+})
+
+describe('详细描述：失败后的自动重试与叙事去重', () => {
+  const g = settle(startAt(realmAt('lianti')), 'R')
+  const tasks = detailTasks(g) // 一个郡县下乡野的任务 + 起点的地点任务
+  const [a, b] = tasks as [(typeof tasks)[number], (typeof tasks)[number]]
+  const ka = detailKey(a)
+  const kb = detailKey(b)
+  const T0 = 1_000_000
+
+  it('数值表：隔 15 秒，满 3 次停下', () => {
+    expect(MAP_DETAIL_RETRY).toEqual({ retryAfterMs: 15_000, maxFailures: 3 })
+  })
+
+  it('没失败过的立即做；失败后要等超过 15 秒才重试；等的时候给出还要等多久', () => {
+    expect(scheduleDetailRetries(tasks, {}, T0)).toEqual({ run: tasks, exhausted: [], waitMs: null })
+    const f = recordDetailFailure({}, ka, T0, 'ERR_CONNECTION_REFUSED')
+    expect(f[ka]).toEqual({ count: 1, at: T0, error: 'ERR_CONNECTION_REFUSED' })
+    const early = scheduleDetailRetries(tasks, f, T0 + 14_999)
+    expect(early.run).toEqual([b])
+    expect(early.waitMs).toBe(1)
+    const exact = scheduleDetailRetries(tasks, f, T0 + 15_000)
+    expect(exact.run).toEqual(tasks)
+    expect(exact.waitMs).toBeNull()
+    // 好几个在等：取最近的
+    const two = recordDetailFailure(f, kb, T0 + 5_000)
+    expect(scheduleDetailRetries(tasks, two, T0 + 6_000).waitMs).toBe(9_000)
+  })
+
+  it('失败满 3 次才停下，之后不管过多久都不再自动重试；手动重试（清掉记录）把次数清零', () => {
+    let f: DetailFailures = {}
+    let now = T0
+    let attempts = 0
+    // 模拟：每次检查都做该做的，做了就失败；每 20 秒检查一次，检查 20 次
+    for (let i = 0; i < 20; i++) {
+      const s = scheduleDetailRetries([a], f, now)
+      for (const t of s.run) {
+        attempts++
+        f = recordDetailFailure(f, detailKey(t), now, '连接失败')
+      }
+      now += 20_000
+    }
+    expect(attempts).toBe(3)
+    expect(f[ka]!.count).toBe(3)
+    expect(scheduleDetailRetries([a], f, now + 3_600_000)).toEqual({ run: [], exhausted: [a], waitMs: null })
+    // 手动重试：去掉记录，立即可做，再失败又从 1 次开始数
+    const { [ka]: _gone, ...cleared } = f
+    void _gone
+    expect(scheduleDetailRetries([a], cleared, now).run).toEqual([a])
+    expect(recordDetailFailure(cleared, ka, now)[ka]!.count).toBe(1)
+  })
+
+  it('叙事去重：「你向当地人打听此地风物……」每个任务只在第一次开始时加（一批一条），自动重试不再重复', () => {
+    const first = detailNotices({ run: tasks, exhausted: [] }, {}, [], [])
+    expect(first.start).toBe(true)
+    expect(first.startKeys).toEqual([ka, kb])
+    // 记为已宣布后，同一批任务重试：不再加
+    const retry = detailNotices({ run: tasks, exhausted: [] }, { [ka]: { count: 1, at: T0 } }, [ka, kb], [])
+    expect(retry.start).toBe(false)
+    expect(retry.startKeys).toEqual([])
+    // 手动重试（失败记录清掉）也不重复；只有全新的任务才加
+    expect(detailNotices({ run: tasks, exhausted: [] }, {}, [ka, kb], []).start).toBe(false)
+    expect(detailNotices({ run: tasks, exhausted: [] }, {}, [ka], []).startKeys).toEqual([kb])
+  })
+
+  it('失败满 3 次时加一条「打听未果（原因），可在地图面板重试」，只加一次；成功时不加任何提示', () => {
+    let f = recordDetailFailure({}, ka, T0, 'ERR_CONNECTION_REFUSED')
+    f = recordDetailFailure(f, ka, T0 + 20_000, 'ERR_CONNECTION_REFUSED')
+    // 还没满：没有提示
+    expect(detailNotices(scheduleDetailRetries([a], f, T0 + 40_000), f, [ka], []).exhausted).toBeNull()
+    f = recordDetailFailure(f, ka, T0 + 40_000, 'ERR_CONNECTION_REFUSED')
+    const n = detailNotices(scheduleDetailRetries([a], f, T0 + 60_000), f, [ka], [])
+    expect(n.exhausted).toBe('打听未果（ERR_CONNECTION_REFUSED），可在地图面板重试。')
+    expect(n.exhaustedKeys).toEqual([ka])
+    // 提示过之后不再重复
+    expect(detailNotices(scheduleDetailRetries([a], f, T0 + 80_000), f, [ka], [ka]).exhausted).toBeNull()
+    // 成功：任务没了，什么提示都没有
+    expect(detailNotices(scheduleDetailRetries([], {}, T0), {}, [ka], [])).toEqual({ start: false, startKeys: [], exhausted: null, exhaustedKeys: [] })
+  })
+
+  it('抵达新地点才有新任务，已经有描述的地点不会进入调度', () => {
+    const loaded = detailTasks(g).reduce((cur, t) => applyDetails(cur, t, { details: Array.from({ length: planDetailTask(cur, t).count }, () => ({ description: '描述' })) }), g)
+    expect(scheduleDetailRetries(detailTasks(loaded), {}, T0).run).toEqual([])
+    const next = currentLocation(loaded)!.region.cells.find((c) => c.id !== currentLocation(loaded)!.cell.id)!
+    const moved = travelTo(loaded, next.id).game
+    expect(scheduleDetailRetries(detailTasks(moved), {}, T0).run).toEqual([{ kind: 'location', cellId: next.id }])
   })
 })
 

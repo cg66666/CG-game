@@ -109,6 +109,9 @@ export const PLACEHOLDER = {
 /** 生成地图时 AI 批次的并发上限（开局先 1 次 world，再每个最高一级格子 1 次 subtree，这些并发跑） */
 export const MAP_GEN = { concurrency: 4 }
 
+/** 详细描述（懒加载）失败后的自动重试【草稿】：距上次失败超过 retryAfterMs 才重试，失败满 maxFailures 次停下，等玩家手动重试 */
+export const MAP_DETAIL_RETRY = { retryAfterMs: 15_000, maxFailures: 3 }
+
 /** 游历事件【草稿】 */
 export const TRAVEL_EVENTS = {
   /**

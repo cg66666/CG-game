@@ -8,6 +8,7 @@ import {
   applyDetails,
   applyTask,
   detailKey,
+  detailNotices,
   detailTasks,
   detailsSchemaFor,
   currentLocation,
@@ -17,13 +18,16 @@ import {
   parsePrompt,
   planDetailTask,
   planMapTask,
+  recordDetailFailure,
   renderPrompt,
   rollTravelEvent,
   scaleName,
+  scheduleDetailRetries,
   taskKey,
   travelTo,
   type ActionResult,
   type DetailRequest,
+  type DetailTask,
   type MapRequest,
   type MapTask,
 } from '@cg-game/engine'
@@ -174,25 +178,52 @@ export async function runMapTasks(reason: 'init' | 'expand' | 'retry' = hasMap()
 
 let detailRunning = false
 let detailRerun = false
+let detailTimer: ReturnType<typeof setTimeout> | null = null
+let notReadyNoted = false
+
+/**
+ * 检查一遍还缺的详细描述：按失败记录算出现在该做哪些（scheduleDetailRetries），
+ * 失败满次数的第一次提示「打听未果」，并为还在等待重试的定一个定时检查。返回现在该做的任务；不该检查时返回 null。
+ */
+function checkDetailSchedule(): DetailTask[] | null {
+  const st = store()
+  if (!st.game.map || st.mapProgress || st.game.status === 'dead') return null
+  const d = st.mapDetail
+  const sched = scheduleDetailRetries(detailTasks(st.game), d.failed, Date.now())
+  const notes = detailNotices({ run: [], exhausted: sched.exhausted }, d.failed, d.announced, d.exhaustedNotified)
+  if (notes.exhausted) {
+    store().appendEntry('system', notes.exhausted)
+    store().patchMapDetail((x) => ({ ...x, exhaustedNotified: [...new Set([...x.exhaustedNotified, ...notes.exhaustedKeys])] }))
+  }
+  if (detailTimer !== null) clearTimeout(detailTimer)
+  detailTimer = null
+  if (sched.waitMs !== null) {
+    detailTimer = setTimeout(() => {
+      detailTimer = null
+      void runDetailTasks()
+    }, sched.waitMs + 50)
+  }
+  const busy = new Set(d.pending)
+  return sched.run.filter((t) => !busy.has(detailKey(t)))
+}
 
 /**
  * 补详细描述：主角走到的地点（count 1）、第一次进入的郡县下面的乡野（一次一批），开局为起点生成一次，每个只生成一次。
- * 不阻塞游戏：叙事里加一条「你向当地人打听此地风物……」，地图信息卡上显示「正在打听……」，生成完自动出现；
- * 失败的记在 mapDetail.failed 里，不会自动重试，信息卡上有重试按钮。生成地图时先不做（地名要先命名）。
+ * 不阻塞游戏：叙事里每个任务只在第一次开始时加一条「你向当地人打听此地风物……」（自动重试不再重复），
+ * 地图信息卡上显示「正在打听……」，生成完自动出现；
+ * 失败的自动重试：距上次失败超过 MAP_DETAIL_RETRY.retryAfterMs 才重试，失败满 maxFailures 次停下并加一条「打听未果」，
+ * 之后只能在信息卡 / 「当前所在」区块上手动重试（会把次数清零）。失败状态不存档。
+ * 每次检查：抵达新地点、地图树变化、页面加载（含从设置页回来）、联网、定时到点。生成地图时先不做（地名要先命名）。
  */
 export async function runDetailTasks(): Promise<void> {
   if (detailRunning) {
     detailRerun = true
     return
   }
-  const st = store()
-  if (!st.game.map || st.mapProgress || st.game.status === 'dead') return
-  const skip = new Set([...st.mapDetail.failed, ...st.mapDetail.pending])
-  const tasks = detailTasks(st.game).filter((t) => !skip.has(detailKey(t)))
-  if (tasks.length === 0) return
+  const tasks = checkDetailSchedule()
+  if (!tasks || tasks.length === 0) return
   detailRunning = true
-  const seed = st.game.seed
-  const keys = tasks.map(detailKey)
+  const seed = store().game.seed
   try {
     let prompts: Record<PromptFile, LoadedPrompt> | null = null
     let notReady: string | null = null
@@ -203,16 +234,29 @@ export async function runDetailTasks(): Promise<void> {
       notReady = errorMessage(e)
     }
     if (notReady || !prompts) {
-      store().patchMapDetail((d) => ({ ...d, failed: [...new Set([...d.failed, ...keys])] }))
-      store().appendEntry('system', `无法打听当地风物（${notReady}）。可先到设置页（#/settings）完成 LLM 配置，再在地图信息卡上重试。`)
+      // 没配置好不算失败，不记次数；提示一次，配置好后（回到游戏页、或信息卡上点重试）自然会做
+      if (!notReadyNoted) {
+        notReadyNoted = true
+        store().appendEntry('system', `无法打听当地风物（${notReady}）。可先到设置页（#/settings）完成 LLM 配置。`)
+      }
       return
     }
-    store().patchMapDetail((d) => ({ ...d, pending: [...new Set([...d.pending, ...keys])] }))
-    store().appendEntry('narration', '你向当地人打听此地风物……')
+    notReadyNoted = false
+
+    const d0 = store().mapDetail
+    const notes = detailNotices({ run: tasks, exhausted: [] }, d0.failed, d0.announced, d0.exhaustedNotified)
+    const keys = tasks.map(detailKey)
+    store().patchMapDetail((x) => ({
+      ...x,
+      pending: [...new Set([...x.pending, ...keys])],
+      announced: [...new Set([...x.announced, ...notes.startKeys])],
+    }))
+    if (notes.start) store().appendEntry('narration', '你向当地人打听此地风物……')
+
     const client = getLlmClient()
     await runPool(tasks, MAP_GEN.concurrency, async (task) => {
       const key = detailKey(task)
-      let ok = false
+      let error: string | null = null
       try {
         const req = planDetailTask(store().game, task)
         const p = prompts![req.promptFile]
@@ -225,20 +269,25 @@ export async function runDetailTasks(): Promise<void> {
         })
         if (store().game.seed !== seed) return
         store().setGame(applyDetails(store().game, task, r.object as never))
-        ok = true
-      } catch {
-        /* 失败记在下面 */
+      } catch (e) {
+        error = errorMessage(e)
       } finally {
         if (store().game.seed === seed) {
-          store().patchMapDetail((d) => ({
-            pending: d.pending.filter((k) => k !== key),
-            failed: ok ? d.failed : [...new Set([...d.failed, key])],
-          }))
+          store().patchMapDetail((x) => {
+            const { [key]: _gone, ...rest } = x.failed
+            void _gone
+            return {
+              ...x,
+              pending: x.pending.filter((k) => k !== key),
+              failed: error === null ? rest : recordDetailFailure(x.failed, key, Date.now(), error),
+            }
+          })
         }
       }
     })
   } finally {
     detailRunning = false
+    if (store().game.seed === seed) checkDetailSchedule() // 失败满次数的提示、等待重试的定时
     if (detailRerun) {
       detailRerun = false
       void runDetailTasks()
@@ -246,9 +295,14 @@ export async function runDetailTasks(): Promise<void> {
   }
 }
 
-/** 重试一个失败的详细描述（键见引擎的 detailKey） */
+/** 手动重试一个详细描述（键见引擎的 detailKey）：失败次数清零，重新开始 */
 export function retryDetail(key: string): void {
-  store().patchMapDetail((d) => ({ ...d, failed: d.failed.filter((k) => k !== key) }))
+  store().patchMapDetail((d) => {
+    const { [key]: _gone, ...rest } = d.failed
+    void _gone
+    return { ...d, failed: rest, exhaustedNotified: d.exhaustedNotified.filter((k) => k !== key) }
+  })
+  notReadyNoted = false
   void runDetailTasks()
 }
 
@@ -261,13 +315,18 @@ export function useMapSync() {
     void runMapTasks()
   }, [hasMapNow, realmId, seed])
 
-  // 详细描述：走到新地点、地名生成完（树变了）、生成地图结束时检查有没有缺的
+  // 详细描述：页面加载（含从设置页回来）、走到新地点、地名生成完（树变了）、生成地图结束时检查有没有缺的；联网时也查一次
   const root = useGameStore((s) => s.game.map?.root)
   const locationId = useGameStore((s) => s.game.map?.locationCellId)
   const generating = useGameStore((s) => s.mapProgress !== null)
   useEffect(() => {
     if (!generating) void runDetailTasks()
   }, [root, locationId, generating])
+  useEffect(() => {
+    const onOnline = () => void runDetailTasks()
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [])
 }
 
 // ---- 游历 ----

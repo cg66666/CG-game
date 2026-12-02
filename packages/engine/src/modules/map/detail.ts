@@ -4,6 +4,7 @@
 // - 更高的各级：沿用 world.md / region-parent.md 一并写的一句话描述。
 // 开局为起点生成一次。可见规则只影响界面显示，数据照存；没去过的地方只显示名字和地形，写「尚未踏足，不知详情」。
 import type { GameState } from '../../game'
+import { MAP_DETAIL_RETRY } from './data'
 import { formatRealmStatus } from '../realm'
 import { detailsSchemaFor, type DetailsOut } from './schemas'
 import { ancestorsText, scaleName, updateCellAt, type GeoCell, type GeoRegion } from './tree'
@@ -169,4 +170,90 @@ export function applyDetails(game: GameState, task: DetailTask, result?: Details
   const parentPath = r.parentCell?.path
   const next = parentPath ? updateCellAt(root, parentPath, (c) => ({ ...c, child: patch(c.child!) })) : patch(root)
   return { ...game, map: { ...game.map, root: next } }
+}
+
+// ---- 失败后的自动重试与叙事去重（纯函数，前端按它调度） ----
+
+/** 一个详细描述任务的失败记录：失败了几次、最近一次什么时候（毫秒时间戳）、原因 */
+export interface DetailFailure {
+  count: number
+  at: number
+  error?: string
+}
+
+export type DetailFailures = Record<string, DetailFailure>
+
+/** 记一次失败：次数 +1，时间和原因更新 */
+export function recordDetailFailure(failures: DetailFailures, key: string, now: number, error?: string): DetailFailures {
+  const f: DetailFailure = { count: (failures[key]?.count ?? 0) + 1, at: now }
+  if (error !== undefined) f.error = error
+  return { ...failures, [key]: f }
+}
+
+export interface DetailSchedule {
+  /** 现在该做的：没失败过的，或距上次失败已超过 retryAfterMs 且失败不到 maxFailures 次的 */
+  run: DetailTask[]
+  /** 失败满 maxFailures 次的：停下，等玩家手动重试（手动重试把记录清掉） */
+  exhausted: DetailTask[]
+  /** 还在等的任务里最近的一个还要等多久（毫秒）；没有在等的为 null，用来定时再查一次 */
+  waitMs: number | null
+}
+
+/**
+ * 每次检查（抵达新地点、地图树变化、页面加载、设置保存后、定时到点）时，按失败记录决定哪些详细描述任务现在做：
+ * - 没失败过：做；
+ * - 失败不到 maxFailures 次：距上次失败超过 retryAfterMs 才重试，否则再等；
+ * - 失败满 maxFailures 次：停下。
+ */
+export function scheduleDetailRetries(
+  tasks: readonly DetailTask[],
+  failures: DetailFailures,
+  now: number,
+  opts: { retryAfterMs: number; maxFailures: number } = MAP_DETAIL_RETRY,
+): DetailSchedule {
+  const out: DetailSchedule = { run: [], exhausted: [], waitMs: null }
+  for (const t of tasks) {
+    const f = failures[detailKey(t)]
+    if (!f) out.run.push(t)
+    else if (f.count >= opts.maxFailures) out.exhausted.push(t)
+    else {
+      const left = opts.retryAfterMs - (now - f.at)
+      if (left <= 0) out.run.push(t)
+      else out.waitMs = out.waitMs === null ? left : Math.min(out.waitMs, left)
+    }
+  }
+  return out
+}
+
+export interface DetailNotices {
+  /** 要不要加「你向当地人打听此地风物……」：这一批里有从没宣布过的任务才加，自动重试不再重复 */
+  start: boolean
+  /** 这一批里第一次宣布的任务键（调用方记进 announced） */
+  startKeys: string[]
+  /** 第一次失败满次数时的提示文字（一条）；没有新的就是 null */
+  exhausted: string | null
+  /** 这次提示涉及的失败满次数任务键（调用方记进 exhaustedNotified） */
+  exhaustedKeys: string[]
+}
+
+/**
+ * 叙事去重：「你向当地人打听此地风物……」每个任务只在第一次开始时加一条（一批只加一条）；
+ * 失败满次数时加一条「打听未果（原因），可在地图面板重试」；成功时不加。
+ */
+export function detailNotices(
+  schedule: Pick<DetailSchedule, 'run' | 'exhausted'>,
+  failures: DetailFailures,
+  announced: readonly string[],
+  exhaustedNotified: readonly string[],
+): DetailNotices {
+  const startKeys = schedule.run.map(detailKey).filter((k) => !announced.includes(k))
+  const newExhausted = schedule.exhausted.filter((t) => !exhaustedNotified.includes(detailKey(t)))
+  const first = newExhausted[0]
+  const reason = first ? (failures[detailKey(first)]?.error ?? '原因不明') : null
+  return {
+    start: startKeys.length > 0,
+    startKeys,
+    exhausted: reason === null ? null : `打听未果（${reason}），可在地图面板重试。`,
+    exhaustedKeys: newExhausted.map(detailKey),
+  }
 }

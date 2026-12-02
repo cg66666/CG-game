@@ -10,6 +10,7 @@ import {
   upgradeSavedGame,
   useItem as engineUseItem,
   type ActionResult,
+  type DetailFailures,
   type GameEvent,
   type GameState,
   type TravelEvent,
@@ -92,11 +93,19 @@ export interface MapProgress {
   total: number
 }
 
-/** 详细描述的懒加载状态（只在内存里）：正在打听的、打听失败的（键见引擎的 detailKey） */
+/**
+ * 详细描述的懒加载状态（只在内存里，刷新页面后从头再试）：键见引擎的 detailKey。
+ * pending 正在打听的；failed 失败记录（次数、时间、原因，自动重试按它调度）；
+ * announced 已经加过「你向当地人打听此地风物……」的任务；exhaustedNotified 已经提示过「打听未果」的任务。
+ */
 export interface MapDetailState {
   pending: string[]
-  failed: string[]
+  failed: DetailFailures
+  announced: string[]
+  exhaustedNotified: string[]
 }
+
+export const emptyMapDetail = (): MapDetailState => ({ pending: [], failed: {}, announced: [], exhaustedNotified: [] })
 
 interface GameStore {
   game: GameState
@@ -168,7 +177,7 @@ export const useGameStore = create<GameStore>()(
         ...freshState(),
         combat: null,
         mapProgress: null,
-        mapDetail: { pending: [], failed: [] },
+        mapDetail: emptyMapDetail(),
         pendingEvent: null,
         // 战斗期间所有会改变游戏状态的操作都不响应
         meditate: (years) => {
@@ -195,7 +204,7 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: { pending: [], failed: [] } })
+          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: emptyMapDetail() })
         },
         appendEntry: (kind, text) => set((s) => ({ entries: [...s.entries, entry(kind, text)].slice(-MAX_ENTRIES) })),
         updateLastEntry: (text) =>
