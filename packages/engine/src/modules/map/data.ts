@@ -4,6 +4,7 @@
 // - MAP_TERRAINS / MAP_TERRAIN_GROUPS：地形灵感词。开局和细分时按级别抽，塞进提示词当灵感，让 AI 不总写同一种地貌。
 // - MAP_INSPIRATIONS：最大一级区域的整体风貌灵感。
 // - TRAVEL_EVENTS：游历事件的概率、类型权重、风险与收益推测的档位文字。
+// 下游依赖：改了 MAP_SCALES 的 name / span / naming，要重读交际提示词（social/prompts/*.md）并更新其 synced 指纹（见 social/sync.ts，单测会提示）。
 
 export const MAX_MAP_LEVEL = 16
 

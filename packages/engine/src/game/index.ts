@@ -15,6 +15,8 @@ import { emptyRecent, upgradeRecent, type RecentState } from './recent'
 import { LUCK } from '../modules/realm/attributes'
 import { initialWallet, isWallet, type Wallet } from '../modules/trade/money'
 import { hashPriceRoll } from '../modules/trade/value'
+import { emptySocial, upgradeSocial } from '../modules/social/state'
+import type { SocialState } from '../modules/social/types'
 import { validMap } from '../modules/map'
 import type { MapState } from '../modules/map'
 import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
@@ -70,6 +72,8 @@ export interface GameState {
   map?: MapState
   /** 去重缓存：AI 最近写过的环境、人物、物品各留最近 20 条短名（见 recent.ts）；新游戏为空，旧存档补空 */
   recent: RecentState
+  /** 人脉（交际模块，见 modules/social）；旧存档没有，迁移时补成空的 */
+  social: SocialState
   status: 'alive' | 'dead'
   deathReason?: string
 }
@@ -109,7 +113,8 @@ export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<P
  * - 没有功法列表，补成空；
  * - 没有地图（或地图结构不对），去掉 map，由前端进入游戏时重建；
  * - 没有钱包（或格式不对），按当前境界的平均身家 × MIGRATED_WALLET_FACTOR 放进该境界的通行货币；
- * - 没有去重缓存 recent（或格式不对），补成空的。
+ * - 没有去重缓存 recent（或格式不对），补成空的；
+ * - 没有人脉 social（或格式不对），补成空的，坏的单条丢弃。
  * 已是新结构的原样保留。
  */
 /** 旧存档里没有或不对的数值补成 0 */
@@ -127,9 +132,10 @@ const LEGACY_ATTR_EFFECTS = new Set(['attrAtk', 'attrDef', 'attrAgi', 'attrSpi']
 const modernEffect = <T extends string | null | undefined>(e: T): T | 'attrPower' => (typeof e === 'string' && LEGACY_ATTR_EFFECTS.has(e) ? 'attrPower' : e)
 
 export function upgradeSavedGame(
-  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck' | 'powerBonus' | 'wallet' | 'recent'> & {
+  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck' | 'powerBonus' | 'wallet' | 'recent' | 'social'> & {
     wallet?: unknown
     recent?: unknown
+    social?: unknown
     inventory?: LegacyItem[]
     buffs?: Buffs
     techniques?: Technique[]
@@ -166,6 +172,7 @@ export function upgradeSavedGame(
     luck: typeof game.luck === 'number' && Number.isFinite(game.luck) ? Math.min(LUCK.max, Math.max(LUCK.min, game.luck)) : LUCK.neutral,
     wallet: isWallet(game.wallet) ? [...game.wallet] : initialWallet(game.realm.realmId, MIGRATED_WALLET_FACTOR),
     recent: upgradeRecent(game.recent),
+    social: upgradeSocial(game.social),
   }
   delete (upgraded as { attrBonus?: unknown }).attrBonus // 旧字段，已折算进 powerBonus
   // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
@@ -192,6 +199,7 @@ export function newGame(seed: string): GameState {
     luck: Math.round(lo + lv * (hi - lo)),
     wallet: initialWallet('lianti', NEW_GAME_WALLET_FACTOR),
     recent: emptyRecent(),
+    social: emptySocial(),
     status: 'alive',
   }
 }

@@ -13,6 +13,7 @@ import {
   type DetailFailures,
   type GameEvent,
   type GameState,
+  type Meeting,
   type TradeEncounter,
   type TradeSide,
   type HaggleChoice,
@@ -21,7 +22,7 @@ import {
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 13
+export const SAVE_VERSION = 14
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -149,6 +150,32 @@ export interface TradeUi {
   offlineReason?: string
 }
 
+/** 交际面板当前等什么：等文字 / 抉择 / 撞见交战时的三个走向 / 落井下石得胜后处置对方 */
+export type SocialView =
+  | { kind: 'wait' }
+  | {
+      kind: 'choice'
+      /** 界面上第 k 个选项对应的原选项下标（打乱顺序，避免上策总在第一个） */
+      order: number[]
+    }
+  | { kind: 'fight' }
+  | { kind: 'fate' }
+
+/** 正在进行的交际（只在内存里，不存档；刷新页面等于这次相遇作罢） */
+export interface SocialUi {
+  id: string
+  /** 生成文字期间为 null */
+  meeting: Meeting | null
+  view: SocialView
+  /** 正在处理时的提示（如「正在生成……」），按钮置灰；空闲为 null */
+  busy: string | null
+  /** 文字退回离线文案的原因（AI 写成时没有） */
+  offlineReason?: string
+}
+
+/** 交际进行中想做别的事时的提示 */
+const SOCIAL_BUSY_TEXT = '正在与人交谈，暂时做不了别的事。'
+
 interface GameStore {
   game: GameState
   entries: NarrativeEntry[]
@@ -164,6 +191,8 @@ interface GameStore {
   pendingEvent: TravelEvent | null
   /** 正在进行的交易（游历「交易」事件，见 trade/flow.ts）；null 表示没有。不存档 */
   trade: TradeUi | null
+  /** 正在进行的交际（游历「交际」事件，见 social/flow.ts）；null 表示没有。不存档 */
+  social: SocialUi | null
   /** 打坐若干年 */
   meditate: (years: number) => void
   /** 尝试突破 */
@@ -206,6 +235,10 @@ interface GameStore {
   setTrade: (trade: TradeUi | null) => void
   /** 改交易界面状态（只在这场交易还是当前交易时生效） */
   patchTrade: (id: string, patch: Partial<Omit<TradeUi, 'id'>>) => void
+  /** 设置 / 清掉交际界面状态 */
+  setSocial: (social: SocialUi | null) => void
+  /** 改交际界面状态（只在这场交际还是当前交际时生效） */
+  patchSocial: (id: string, patch: Partial<Omit<SocialUi, 'id'>>) => void
   /** 玩家选了抉择的第几项 */
   answerChoice: (index: number) => void
   /** 玩家选了「设法脱身（逃跑）」 */
@@ -229,6 +262,15 @@ export const useGameStore = create<GameStore>()(
         }
       }
 
+      /** 战斗、交际期间所有会改变游戏状态的操作都不响应；交际时额外提示一句（行囊、功法面板的按钮没置灰） */
+      const blocked = (): boolean => {
+        const { combat, social } = get()
+        if (combat) return true
+        if (!social) return false
+        set((s) => ({ entries: [...s.entries, entry('system', SOCIAL_BUSY_TEXT)].slice(-MAX_ENTRIES) }))
+        return true
+      }
+
       return {
         ...freshState(),
         combat: null,
@@ -237,24 +279,24 @@ export const useGameStore = create<GameStore>()(
         wanderBusy: false,
         pendingEvent: null,
         trade: null,
-        // 战斗期间所有会改变游戏状态的操作都不响应
+        social: null,
         meditate: (years) => {
-          if (!get().combat) run((g) => meditateYears(g, years))
+          if (!blocked()) run((g) => meditateYears(g, years))
         },
         breakthrough: () => {
-          if (!get().combat) run((g) => engineBreakthrough(g))
+          if (!blocked()) run((g) => engineBreakthrough(g))
         },
         consumeItem: (itemId) => {
-          if (!get().combat) run((g) => engineUseItem(g, itemId))
+          if (!blocked()) run((g) => engineUseItem(g, itemId))
         },
         learnTechnique: (itemId) => {
-          if (!get().combat) run((g) => engineLearnTechnique(g, itemId))
+          if (!blocked()) run((g) => engineLearnTechnique(g, itemId))
         },
         mountTechnique: (techId, mounted) => {
-          if (!get().combat) run((g) => setTechniqueMounted(g, techId, mounted))
+          if (!blocked()) run((g) => setTechniqueMounted(g, techId, mounted))
         },
         gainExp: (amount) => {
-          if (!get().combat) run((g) => gainExternalExperience(g, amount, '历练'))
+          if (!blocked()) run((g) => gainExternalExperience(g, amount, '历练'))
         },
         sendAction: (text) =>
           set((s) => ({
@@ -262,7 +304,7 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null, trade: null, mapDetail: emptyMapDetail(), wanderBusy: false })
+          set({ ...freshState(), combat: null, pendingEvent: null, trade: null, social: null, mapDetail: emptyMapDetail(), wanderBusy: false })
         },
         appendEntry: (kind, text) => {
           const e = entry(kind, text)
@@ -284,6 +326,8 @@ export const useGameStore = create<GameStore>()(
         setPendingEvent: (pendingEvent) => set({ pendingEvent }),
         setTrade: (trade) => set({ trade }),
         patchTrade: (id, patch) => set((s) => (s.trade?.id === id ? { trade: { ...s.trade, ...patch } } : {})),
+        setSocial: (social) => set({ social }),
+        patchSocial: (id, patch) => set((s) => (s.social?.id === id ? { social: { ...s.social, ...patch } } : {})),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
         chooseEscape: () => get().combat?.choice?.escape(),
       }
@@ -293,7 +337,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）、永久属性加成 attrBonus 补 0（版本 9）、攻击 / 防御 / 身法 / 神识合并成战力：旧物品和功法的属性效果改成 attrPower，旧 attrBonus 折算成 powerBonus（版本 10）、钱包 wallet 按当前境界的平均身家补上（版本 11，交易模块）、去重缓存 recent 补成空的（版本 12）、实物和功法的小境界 stage 补 0（版本 13，消耗品不带）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）、永久属性加成 attrBonus 补 0（版本 9）、攻击 / 防御 / 身法 / 神识合并成战力：旧物品和功法的属性效果改成 attrPower，旧 attrBonus 折算成 powerBonus（版本 10）、钱包 wallet 按当前境界的平均身家补上（版本 11，交易模块）、去重缓存 recent 补成空的（版本 12）、实物和功法的小境界 stage 补 0（版本 13，消耗品不带）、人脉 social 补成空的（版本 14，交际模块）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

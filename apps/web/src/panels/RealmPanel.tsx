@@ -82,6 +82,7 @@ export function RealmPanel() {
   const inCombat = useGameStore((s) => s.combat !== null)
   // 交易中照战斗时一样禁用打坐、游历、突破
   const inTrade = useGameStore((s) => s.trade !== null)
+  const inSocial = useGameStore((s) => s.social !== null)
   const canWander = useGameStore(canTravelNow)
   const regionId = localRegionId(game)
 
@@ -102,6 +103,8 @@ export function RealmPanel() {
       ? '历练进行中'
       : inTrade
         ? '正在交易'
+      : inSocial
+        ? '正在与人交谈'
       : speed === 0
         ? '此境界无法靠打坐增加修为'
         : phase === 'verge'
@@ -184,10 +187,10 @@ export function RealmPanel() {
             disabled={dead || !canWander || !regionId}
             onClick={() => regionId && void wanderIn(regionId)}
           >
-            {inCombat ? '游历中……' : inTrade ? '交易中……' : '游历本地'}
+            {inCombat ? '游历中……' : inTrade ? '交易中……' : inSocial ? '交谈中……' : '游历本地'}
           </button>
           <span className="text-xs text-ink-soft">
-            一次游历至多 {formatNumber(wanderMaxYears(game.realm.realmId))} 年，平均约 {formatWanderMean(wanderMeanYears(game.realm.realmId))} 年遇一事，遇事即止；任务、宗门、交际暂为占位
+            一次游历至多 {formatNumber(wanderMaxYears(game.realm.realmId))} 年，平均约 {formatWanderMean(wanderMeanYears(game.realm.realmId))} 年遇一事，遇事即止；任务、宗门暂为占位
           </span>
         </div>
         <p className="m-0 text-xs text-ink-soft">
@@ -200,7 +203,7 @@ export function RealmPanel() {
 
       <section aria-label="突破" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={BTN} disabled={dead || inCombat || inTrade || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
+          <button type="button" className={BTN} disabled={dead || inCombat || inTrade || inSocial || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
             突破
           </button>
           <span className="text-xs text-ink-soft">

@@ -7,6 +7,7 @@ import { TravelEventCard } from '../map/TravelEventCard'
 import { localRegionId, useMapSync, wanderIn } from '../map/flow'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
+import { SocialPanel } from '../social/SocialPanel'
 import { TradePanel } from '../trade/TradePanel'
 import { ActionBar } from './ActionBar'
 import { foregroundCall } from './aiActivity'
@@ -33,6 +34,7 @@ export function GameShell() {
   const inCombat = combatPhase !== null
   const hasPendingEvent = useGameStore((s) => s.pendingEvent !== null)
   const inTrade = useGameStore((s) => s.trade !== null)
+  const inSocial = useGameStore((s) => s.social !== null)
   useMapSync()
   // 游历或赶路时的前台 AI 生成（机缘等）：行动按钮照旧置灰，行动区上方显示加载提示
   const aiCall = foregroundCall(useAiActivity())
@@ -49,8 +51,8 @@ export function GameShell() {
 
   // 手机上战斗开始（可能从「境界」「地图」标签发起）、进入下一阶段或游历遇到事件时，切回「推演」标签
   useEffect(() => {
-    if (mobile && (combatPhase !== null || hasPendingEvent || inTrade)) setTab(PLAY_TAB)
-  }, [mobile, combatPhase, hasPendingEvent, inTrade])
+    if (mobile && (combatPhase !== null || hasPendingEvent || inTrade || inSocial)) setTab(PLAY_TAB)
+  }, [mobile, combatPhase, hasPendingEvent, inTrade, inSocial])
   const showMain = !mobile || tab === PLAY_TAB
   const activePanel = panels.find((p) => p.id === tab)
 
@@ -73,6 +75,8 @@ export function GameShell() {
               <CombatPanel />
             ) : inTrade ? (
               <TradePanel />
+            ) : inSocial ? (
+              <SocialPanel />
             ) : hasPendingEvent ? (
               <TravelEventCard />
             ) : (

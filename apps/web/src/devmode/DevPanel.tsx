@@ -3,6 +3,7 @@
 import { EventSection } from './EventSection'
 import { ExpSection } from './ExpSection'
 import { InventorySection } from './InventorySection'
+import { PeopleSection } from './PeopleSection'
 import { RealmSection } from './RealmSection'
 import { SaveSection } from './SaveSection'
 import { WalletSection } from './WalletSection'
@@ -18,6 +19,7 @@ export function DevPanel() {
       <RealmSection />
       <WalletSection />
       <InventorySection />
+      <PeopleSection />
       <EventSection />
       <ExpSection />
     </div>

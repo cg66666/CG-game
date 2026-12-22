@@ -1,5 +1,6 @@
 // 境界体系：由项目作者定义，写死，不由 AI 生成。
 // 描述文字由作者口述、Claude 润色（作者可直接改），会拼进提示词（realmSystemText）；小境界目前只有炼体、日月两境有划分，其余由作者之后逐个补充。
+// 下游依赖：改了境界的 id / 序号 / 名称 / 描述 / flags，要重读交际提示词（social/prompts/*.md）并更新其 synced 指纹（见 social/sync.ts，单测会提示）。
 
 export interface RealmFlags {
   /** 过渡境界 */

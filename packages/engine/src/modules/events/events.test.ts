@@ -119,9 +119,9 @@ describe('事件类型表', () => {
 describe('事件入口表', () => {
   const g = newGame('events')
 
-  it('引擎侧入口覆盖全部类型：除战斗、奇遇外都是 null（模块待作者定义）', () => {
+  it('引擎侧入口覆盖全部类型：除战斗、奇遇、交际外都是 null（模块待作者定义）', () => {
     expect(Object.keys(ENGINE_EVENT_HANDLERS).sort()).toEqual([...EVENT_TYPES].sort())
-    for (const t of EVENT_TYPES) expect(ENGINE_EVENT_HANDLERS[t] === null).toBe(t !== 'combat' && t !== 'encounter')
+    for (const t of EVENT_TYPES) expect(ENGINE_EVENT_HANDLERS[t] === null).toBe(!['combat', 'encounter', 'social'].includes(t))
   })
 
   it('前端入口覆盖全部类型：每种事件一个文件，导出 run，文件顶部写明「模块入口」，index 里都有对应的项', () => {
@@ -133,17 +133,30 @@ describe('事件入口表', () => {
     }
     expect(indexSrc).toContain('EVENT_RUNNERS')
     // 占位类型的入口追加的是引擎表里的占位结果文字
-    expect(socialSrc).toContain("'social'")
+    expect(questSrc).toContain("'quest'")
   })
 
   it('占位模块（只有一项内容）：生成的事件只带路径和预兆文字，不花时间、不消耗随机数', () => {
-    for (const t of ['quest', 'sect', 'social'] as const) {
+    for (const t of ['quest', 'sect'] as const) {
       const { game, event } = buildTravelEvent(g, t, '某地', 'wander')
       expect(event).toEqual({ type: t, path: [t], avoidable: true, context: 'wander', omen: EVENT_TABLE[t].omen })
       expect(game.time).toEqual(g.time)
       expect(game.realm).toEqual(g.realm)
       expect(game.rng).toBe(g.rng) // 只有一项内容：不消耗随机数
     }
+  })
+
+  it('交际：没有人脉时生人四档照常抽，只多掷一次档位；强制内容带 forced，熟人权重 0 但可以强制', () => {
+    const { game, event } = buildTravelEvent(g, 'social', '某地', 'wander')
+    expect(event).toMatchObject({ type: 'social', avoidable: true, context: 'wander' })
+    expect(event!.path[0]).toBe('stranger')
+    expect(['choice', 'pass', 'nod', 'fight']).toContain(event!.path[1])
+    expect(game.rng).toBe(nextRandom(g.rng)[1])
+    const forced = buildTravelEvent(g, 'social', '某地', 'wander', undefined, ['stranger', 'fight'])
+    expect(forced.event).toMatchObject({ path: ['stranger', 'fight'], omen: resolveEventContent('social', ['stranger', 'fight'])!.omen })
+    expect(forced.game.rng).toBe(g.rng)
+    // 人脉里没有活人：强制熟人也按无事处理
+    expect(buildTravelEvent(g, 'social', '某地', 'wander', undefined, ['acquaintance']).event).toBeNull()
   })
 
   it('奇遇·机缘：交给机缘的入口直接结算，不出事件卡；运为 0 时强制机缘按无事处理', () => {
@@ -229,7 +242,9 @@ describe('两层概率表（用户 2026-12-08 定）', () => {
     expect(listEventContents('combat').map((o) => o.key)).toEqual(['combat/skirmish'])
     expect(listEventContents('quest').map((o) => o.key)).toEqual(['quest/quest'])
     expect(listEventContents('sect').map((o) => o.key)).toEqual(['sect/sect'])
-    expect(listEventContents('social').map((o) => o.key)).toEqual(['social/social'])
+    expect(listEventContents('social').map((o) => o.key)).toEqual([
+      'social/stranger', 'social/stranger/choice', 'social/stranger/pass', 'social/stranger/nod', 'social/stranger/fight', 'social/acquaintance',
+    ])
     expect(listEventContents('trade').map((o) => [o.key, o.label])).toEqual([
       ['trade/merchant', '普通行商'], ['trade/bandit', '劫匪假扮'], ['trade/mystic', '神秘商人'],
     ])

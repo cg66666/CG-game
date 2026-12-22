@@ -15,6 +15,7 @@
 // （游历继续，赶路当这次移动无事）。某一层只有一项可用内容时不消耗随机数；随机数全走 game.rng，可复现。
 import type { GameState } from '../../game'
 import { LUCK } from '../realm'
+import { SOCIAL } from '../social/data'
 
 export const EVENT_TYPES = ['combat', 'encounter', 'quest', 'sect', 'trade', 'social'] as const
 
@@ -144,7 +145,23 @@ export const EVENT_TABLE: Record<EventType, EventModuleDef> = {
     chance: 0.1,
     omen: '前方有人在溪边烹茶，似在等人。',
     placeholder: placeholder('交际'),
-    contents: [{ id: 'social', name: '交际', weight: 1 }], // 待定义
+    // 生人分四档（概率见 social/data.ts 的 SOCIAL.strangerWeights）；熟人权重 0：不参与抽取，是否遇到熟人由引擎入口
+    // （social/events.ts）按好感和绑定地域掷，开发模式可以强制。都标 secret：事件卡标题只写「【交际】」。
+    contents: [
+      {
+        id: 'stranger',
+        name: '生人',
+        weight: 1,
+        secret: true,
+        contents: [
+          { id: 'choice', name: '策略选择', weight: SOCIAL.strangerWeights.choice, secret: true },
+          { id: 'pass', name: '擦肩而过', weight: SOCIAL.strangerWeights.pass, secret: true },
+          { id: 'nod', name: '点头之交', weight: SOCIAL.strangerWeights.nod, secret: true },
+          { id: 'fight', name: '正与人交战', weight: SOCIAL.strangerWeights.fight, secret: true, omen: '前方传来金铁交击之声，似有人正在斗法。' },
+        ],
+      },
+      { id: 'acquaintance', name: '熟人', weight: 0, secret: true, available: (game) => game.social.people.some((p) => !p.death) },
+    ],
   },
 }
 

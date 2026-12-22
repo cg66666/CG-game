@@ -7,6 +7,7 @@ import type { BattlePlan } from '../combat'
 import type { TravelEstimate } from '../map/estimate'
 import { TRAVEL_EVENTS } from '../map/data'
 import type { GeoCell } from '../map/tree'
+import { socialHandler } from '../social/events'
 import { combatHandler } from './combat'
 import {
   EVENT_TABLE,
@@ -62,14 +63,23 @@ export interface EncounterEvent extends TravelEventBase {
   incident?: Incident
 }
 
-/** 其余模块的事件（任务、宗门、交易、交际）：只带路径和预兆文字，内容由前端按路径接入（交易）或占位 */
+/** 交际事件：path 是 ['stranger', 四档之一] 或 ['acquaintance']（此时 personId 必有），见 modules/social/events.ts */
+export interface SocialEvent extends TravelEventBase {
+  type: 'social'
+  /** 预兆文字，事件卡上显示 */
+  omen: string
+  /** 熟人在人脉里的 id */
+  personId?: string
+}
+
+/** 其余模块的事件（任务、宗门、交易）：只带路径和预兆文字，内容由前端按路径接入（交易）或占位 */
 export interface PlaceholderEvent extends TravelEventBase {
-  type: Exclude<EventType, 'combat' | 'encounter'>
+  type: Exclude<EventType, 'combat' | 'encounter' | 'social'>
   /** 预兆文字，事件卡上显示 */
   omen: string
 }
 
-export type TravelEvent = CombatEvent | EncounterEvent | PlaceholderEvent
+export type TravelEvent = CombatEvent | EncounterEvent | SocialEvent | PlaceholderEvent
 
 /**
  * 开发模式用的强制项（可选，默认全不强制）：
@@ -115,6 +125,7 @@ function pickWeighted(list: readonly EventContentDef[], v: number): EventContent
  * 第二层起：在模块的内容表里逐层抽，直到抽到没有子表的内容，返回完整路径和新的随机数状态。
  * 每一层只在可用的内容里抽（available 为真、权重大于 0）；只有一项可用时不消耗随机数；一项都没有时返回 path: null（按无事处理）。
  * forced 是强制路径（开发模式）：某一层强制的 id 表里有就用它（不可用则 path: null），表里没有就忽略、照常抽。
+ * 强制只看 available，不看权重：权重 0 的内容（如交际的熟人）平时抽不到，可以强制出来。
  */
 export function rollContentPath(game: GameState, type: EventType, forced?: readonly string[]): { path: string[] | null; rng: number } {
   let rng = game.rng
@@ -124,9 +135,10 @@ export function rollContentPath(game: GameState, type: EventType, forced?: reado
     const avail = availableContentsOf(list, game)
     const f = forced?.[path.length]
     let pick: EventContentDef | undefined
-    if (f !== undefined && list.some((c) => c.id === f)) {
-      pick = avail.find((c) => c.id === f)
-      if (!pick) return { path: null, rng }
+    const wanted: EventContentDef | undefined = f === undefined ? undefined : list.find((c) => c.id === f)
+    if (wanted) {
+      if (wanted.available && !wanted.available(game)) return { path: null, rng }
+      pick = wanted
     } else if (avail.length === 0) {
       return { path: null, rng }
     } else if (avail.length === 1) {
@@ -164,6 +176,8 @@ export interface EngineEventContext {
   content: ResolvedContent
   /** 游历时传这片乡野的地点（机缘的发生地从里面挑）；赶路时没有，发生地就是主角当前所在的地点 */
   cells?: readonly GeoCell[]
+  /** 内容是开发模式强制的（强制路径命中了第二层第一项） */
+  forced?: boolean
 }
 
 /** 引擎侧的处理入口：生成这个模块的事件（可以改随机数状态）。返回的事件交给界面走事件卡 / 执行；event 为 null 表示这次按无事处理 */
@@ -188,8 +202,8 @@ export const ENGINE_EVENT_HANDLERS: Record<EventType, EngineEventHandler | null>
   sect: null,
   /** 交易：来人已经在内容表里抽好（path[0]），前端按它开始交易（apps/web/src/trade/flow.ts），引擎侧不用入口 */
   trade: null,
-  /** 模块待作者定义：在这里接入「交际」模块 */
-  social: null,
+  /** 交际：推演人脉、决定遇到熟人还是生人（modules/social/events.ts，规则见 docs/social.md） */
+  social: socialHandler,
 }
 
 /**
@@ -222,7 +236,8 @@ export function buildTravelEvent(
   const content = resolveEventContent(type, picked.path)!
   const [avoidable, rng] = content.card ? rollAvoidable(content.avoidable, picked.rng) : [false, picked.rng]
   const g = rng === game.rng ? game : { ...game, rng }
-  const ctx: EngineEventContext = { terrain, context, avoidable, path: picked.path, content, ...(cells ? { cells } : {}) }
+  const forced = forcedPath?.[0] !== undefined && forcedPath[0] === picked.path[0]
+  const ctx: EngineEventContext = { terrain, context, avoidable, path: picked.path, content, ...(cells ? { cells } : {}), ...(forced ? { forced } : {}) }
   const handler = ENGINE_EVENT_HANDLERS[type]
   if (handler) return handler(g, ctx)
   return { game: g, event: basicEvent(type, ctx) }

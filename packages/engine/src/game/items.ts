@@ -39,7 +39,7 @@ export const ARTIFACT_MODULES: Record<ArtifactEffect, ArtifactModule> = {
   attrPower: 'passive',
 }
 
-/** 模块的显示名（交际模块还没有） */
+/** 模块的显示名 */
 export const ARTIFACT_MODULE_LABELS: Record<ArtifactModule, string> = { combat: '实战', meditation: '打坐', social: '交际', passive: '常驻' }
 
 export const EFFECT_LABELS: Record<ItemEffect, string> = {
@@ -51,7 +51,7 @@ export const EFFECT_LABELS: Record<ItemEffect, string> = {
   combatExp: '战斗胜利时有几率获得更多修为',
   combatGuard: '战斗落败时有几率护住修为不失',
   meditationExp: '打坐时有几率获得更多修为',
-  socialFavor: '交际时有几率更易结交（交际模块未接入）',
+  socialFavor: '交际时有几率更易结交',
   attrPower: '常驻提升战力',
 }
 
@@ -74,7 +74,7 @@ export const ITEMS = {
   /** 战利品是消耗品还是实物的权重 */
   categoryWeights: { consumable: 0.6, artifact: 0.4 } satisfies Record<'consumable' | 'artifact', number>,
   consumableEffectWeights: { exp: 0.5, breakthrough: 0.3, heal: 0.2 } satisfies Record<ConsumableEffect, number>,
-  // 交际模块接入前不掉；原来四种属性实物各 0.085，合并成一种战力实物 attrPower 0.34，其余不变（合计 1）
+  // socialFavor 暂时不掉（权重 0，等交际二期再给）；原来四种属性实物各 0.085，合并成一种战力实物 attrPower 0.34，其余不变（合计 1）
   artifactEffectWeights: {
     combatWin: 0.1275,
     combatExp: 0.1275,

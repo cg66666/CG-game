@@ -15,6 +15,7 @@ import {
   resolveEventContent,
   currentLocation,
   geoMapOf,
+  hearDeaths,
   mapSchemaFor,
   mapTasks,
   parsePrompt,
@@ -336,9 +337,19 @@ export function useMapSync() {
 
 // ---- 游历 ----
 
-/** 能不能前往：不在战斗、不在交易、没有待选事件、不在生成地图、没坐化、有地图 */
+/** 能不能前往：不在战斗、不在交易、不在与人交谈、没有待选事件、不在生成地图、没坐化、有地图 */
 export function canTravelNow(s: ReturnType<typeof useGameStore.getState>): boolean {
-  return !s.combat && !s.trade && !s.pendingEvent && !s.mapProgress && !s.wanderBusy && s.game.status === 'alive' && s.game.map !== undefined
+  return !s.combat && !s.trade && !s.social && !s.pendingEvent && !s.mapProgress && !s.wanderBusy && s.game.status === 'alive' && s.game.map !== undefined
+}
+
+/**
+ * 一次游历 / 赶路收尾：听听有没有熟人的死讯（引擎 hearDeaths）。
+ * 没遇事时立刻调；遇事时等事件处理完（或绕道之后）调。坐化了、没有地图、中途开了新游戏时不调。
+ */
+function endJourney(seed: string): void {
+  const { game } = store()
+  if (game.seed !== seed || game.status === 'dead' || !game.map) return
+  store().commitResult(hearDeaths(game))
 }
 
 /** 前往任意一个最低一级的地点：移动（按距离花年数，得保底经验）→ 掷事件 → 无事 / 事件卡 / 直接开打 */
@@ -361,6 +372,7 @@ export async function travel(cellId: string): Promise<void> {
   const ev = rolled.event
   if (!ev) {
     store().appendEntry('narration', `一路平安，抵达${name}。`)
+    endJourney(rolled.game.seed)
     return
   }
   await startEvent(ev)
@@ -376,7 +388,14 @@ async function startEvent(ev: TravelEvent): Promise<void> {
     return
   }
   if (resolveEventContent(ev.type, ev.path)?.card !== false) store().appendEntry('narration', unavoidableText(ev))
+  await runEventToEnd(ev)
+}
+
+/** 处理完事件后这次游历 / 赶路就结束了 */
+async function runEventToEnd(ev: TravelEvent): Promise<void> {
+  const seed = store().game.seed
   await runEvent(ev)
+  endJourney(seed)
 }
 
 /** 事件分发：按类型找到前端入口（apps/web/src/events/），处理完这件事，这次游历 / 赶路就结束 */
@@ -407,7 +426,7 @@ export async function wanderIn(regionId: string): Promise<void> {
   }
   store().commitResult({ game: r.game, events: r.events })
   // 遇事即停（一次游历只触发一件事）：机缘是奇遇的一种内容，直接结算，运和修为等已经在 r.game 里；没遇事（或坐化、回档）就结束
-  if (!r.event) return
+  if (!r.event) return endJourney(r.game.seed)
   await startEvent(r.event)
 }
 
@@ -422,7 +441,7 @@ export async function acceptEvent(): Promise<void> {
   if (!ev) return
   store().setPendingEvent(null)
   store().appendEntry('action', '前去一探')
-  await runEvent(ev)
+  await runEventToEnd(ev)
 }
 
 /** 选择「绕道而行」：事件作废（战斗安排的随机数已经用掉，不会重来同一场） */
@@ -442,4 +461,5 @@ export function avoidEvent(): void {
         ? `你不为所动，转身离去，这次游历就到此为止，停在${name}。`
         : `你不为所动，继续赶路，平安抵达${name}。`,
   )
+  endJourney(store().game.seed)
 }

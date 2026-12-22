@@ -1,6 +1,8 @@
-// 模块入口：作者定义「交际」模块后在这里实现。
-// 现在是占位：只往叙事里追加占位结果文字就结束，不花时间、不给奖励。
-import { placeholderRun } from './placeholder'
+// 模块入口：「交际」事件——生人相遇四档与熟人叙旧（规则见 docs/social.md）。
+// 交际不耗时，结束后这次游历 / 赶路就结束。流程见 social/flow.ts。
+import { runSocialMeeting } from '../social/flow'
 import type { EventRunner } from './types'
 
-export const run: EventRunner = (ctx) => placeholderRun(ctx, 'social')
+export const run: EventRunner = async (ctx) => {
+  if (ctx.event.type === 'social') await runSocialMeeting(ctx.event)
+}

@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { DevPanel } from '../devmode/DevPanel'
 import { InventoryPanel } from './InventoryPanel'
 import { MapPanel } from './MapPanel'
+import { PeoplePanel } from './PeoplePanel'
 import { RealmPanel } from './RealmPanel'
 import { TechniquePanel } from './TechniquePanel'
 
@@ -24,5 +25,6 @@ export const panels: PanelDef[] = [
   { id: 'techniques', title: '功法', slot: 'left', component: TechniquePanel },
   { id: 'dev', title: '开发 · 调试', shortTitle: '开发', slot: 'left', component: DevPanel, devOnly: true },
   { id: 'map', title: '地图', slot: 'right', component: MapPanel },
+  { id: 'people', title: '人脉', slot: 'right', component: PeoplePanel },
   { id: 'inventory', title: '行囊', slot: 'right', component: InventoryPanel },
 ]

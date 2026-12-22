@@ -271,7 +271,7 @@ export function MapPanel() {
   const game = useGameStore((s) => s.game)
   const canGo = useGameStore(canTravelNow)
   const busyText = useGameStore((s) =>
-    s.combat ? '战斗中，不能前往' : s.trade ? '正在交易，不能前往' : s.pendingEvent ? '眼前有事待决，不能前往' : s.mapProgress ? '正在生成地图，不能前往' : null,
+    s.combat ? '战斗中，不能前往' : s.trade ? '正在交易，不能前往' : s.social ? '正在与人交谈，不能前往' : s.pendingEvent ? '眼前有事待决，不能前往' : s.mapProgress ? '正在生成地图，不能前往' : null,
   )
   const mapDetail = useGameStore((s) => s.mapDetail)
   const root = game.map?.root
