@@ -8,6 +8,7 @@ import {
   TECHNIQUE_EFFECT_LABELS,
   TECHNIQUE_TYPE_LABELS,
   rollLootTraits,
+  gradeLabel,
   techniqueTypeOf,
   ARTIFACT_NOTES,
   artifactEvent,
@@ -60,10 +61,12 @@ export interface BattlePlan {
   terrain: string
   element: string
   choices: ChoicePlan[]
-  /** 战力对比胜率（含大境界除法，不含抉择和宝物加成）≥ 1：这场不安排任何抉择，直接写成胜利的故事，resolveBattle 判为胜利，不掷骰 */
+  /** 战力对比胜率（含大境界除法，不含抉择和宝物加成）≥ 1：战力碾压，resolveBattle 直接判为胜利、不掷骰；抉择照常安排，只影响叙事和复盘（用户 2026-12-04 定每场都有抉择） */
   autoWin?: boolean
   /** 战利品的品级（大境界的 realmId）；没有战利品时不存在。不对玩家透露，胜利后才拿得到 */
   lootGrade?: string
+  /** 战利品的小境界下标（实物和功法有，消耗品没有），以敌人的境界位置为参照掷定（用户 2026-12-08 定，见 rollItemStage） */
+  lootStage?: number
   /** 战利品的类别（消耗品 / 实物）和效果，掉落时由代码决定；AI 只写外观和来历 */
   lootCategory?: ItemCategory
   lootEffect?: ItemEffect
@@ -172,7 +175,7 @@ export function rollLootGrade(roll: number, playerRealmId: string): string | und
 /** 填进 enemy.md 的 loot 变量：没有战利品是「无」，有则写明品级、类别和效果 */
 export function lootPromptText(plan: BattlePlan): string {
   if (!plan.lootGrade) return '无'
-  const parts = [`有，品级：${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}`]
+  const parts = [`有，品级：${gradeLabel(plan.lootGrade, plan.lootStage)}`]
   if (plan.lootEffect === 'technique' && plan.lootTechniqueEffect) {
     // 如「类别：实物·功法（被动型），效果：战斗中有几率提高胜率」
     const effect = plan.lootTechniqueEffect
@@ -205,8 +208,10 @@ function pickOne<T>(list: readonly T[], rng: number): [T, number] {
 /**
  * 掷出这一场战斗的安排：对手强弱、敌人境界、灵感词、抉择次数及各次是否限时。随机数状态写回返回的 game。
  * options.terrain 指定地形（游历事件、在所在地历练用）；不传时从词库随机抽（两种情况消耗的随机数一样多）。
+ * 已知对手（如交易里抢夺的行商）：options.offset 指定敌人比主角高几个小境界（不掷强弱，随机数照样消耗一个），
+ * options.noLoot 为 true 时不带战利品（对手的所得由调用方另行结算）。两个都不传时行为与原来完全一样。
  */
-export function planBattle(game: GameState, options: { terrain?: string } = {}): { plan: BattlePlan; game: GameState } {
+export function planBattle(game: GameState, options: { terrain?: string; offset?: number; noLoot?: boolean } = {}): { plan: BattlePlan; game: GameState } {
   if (game.status === 'dead') throw new Error('主角已坐化，无法外出历练')
 
   const [count, r1] = pickWeighted(COMBAT.choiceCountWeights, game.rng)
@@ -214,7 +219,7 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
     COMBAT.offsetWeights.map((w) => w.weight),
     r1,
   )
-  const offset = COMBAT.offsetWeights[offsetIndex]!.offset
+  const offset = options.offset ?? COMBAT.offsetWeights[offsetIndex]!.offset
   const [kind, r3] = pickOne(ENEMY_KINDS, r2)
   const [pickedTerrain, r4] = pickOne(TERRAINS, r3)
   const terrain = options.terrain ?? pickedTerrain
@@ -235,24 +240,26 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
   rng = rPower
 
   const [lootRoll, r6] = nextRandom(rng)
-  const lootGrade = rollLootGrade(lootRoll, game.realm.realmId)
+  const lootGrade = options.noLoot ? undefined : rollLootGrade(lootRoll, game.realm.realmId)
   // 有战利品时再掷类别和效果
   let rngAfter = r6
   let lootCategory: ItemCategory | undefined
   let lootEffect: ItemEffect | undefined
   let lootTechniqueEffect: ArtifactEffect | undefined
   let lootCompatibility: number | undefined
+  let lootStage: number | undefined
   if (lootGrade !== undefined) {
-    // 类别、效果、功法特质：和游历拾得走同一套（game/loot.ts 的 rollLootTraits）
-    const [traits, r] = rollLootTraits(rngAfter)
+    // 类别、效果、功法特质、小境界：和机缘拾得走同一套（game/loot.ts 的 rollLootTraits）；小境界以敌人的境界位置为参照，消耗品不掷
+    const [traits, r] = rollLootTraits(rngAfter, lootGrade, enemyRealm)
     rngAfter = r
     lootCategory = traits.category
     lootEffect = traits.effect
     lootTechniqueEffect = traits.techniqueEffect
     lootCompatibility = traits.compatibility
+    lootStage = traits.stage
   }
 
-  // 战力对比胜率 p ≥ 1：战力碾压，不安排抉择，直接写成胜利的故事（抉择次数的随机数照掷，只是不用，让随机数序列不变）
+  // 战力对比胜率 p ≥ 1：战力碾压，结果必胜；抉择照常安排（用户 2026-12-04 定：每场战斗都要有抉择），抉择只影响叙事和复盘，不影响胜负
   const autoWin = winChanceByPower(playerPower(game) / power, realmGap(game.realm, enemyRealm)) >= 1
 
   const plan: BattlePlan = {
@@ -263,11 +270,12 @@ export function planBattle(game: GameState, options: { terrain?: string } = {}):
     kind,
     terrain,
     element,
-    choices: autoWin ? [] : choices,
+    choices,
     hasLoot: lootGrade !== undefined,
   }
   if (autoWin) plan.autoWin = true
   if (lootGrade !== undefined) plan.lootGrade = lootGrade
+  if (lootStage !== undefined) plan.lootStage = lootStage
   if (lootCategory !== undefined) plan.lootCategory = lootCategory
   if (lootEffect !== undefined) plan.lootEffect = lootEffect
   if (lootTechniqueEffect !== undefined) plan.lootTechniqueEffect = lootTechniqueEffect
@@ -343,7 +351,7 @@ export type ChoiceAnswer = number | { rating: number; best: number }
  * 按作者规则判定结果。answers 是每次抉择所选选项的评级（4 上策、3 中策、2 下策、1 败招；超时算这次评级最低的选项），数量必须等于抉择数。
  * 元素可以是评级数字，或 { rating, best }（best 是这次抉择里评级最高的选项的评级，只用于复盘，不影响结果）。没有「全对必胜」，全对也只是不断加胜率；结果有胜利、成功逃遁、落败三种：
  * - 战力对比胜率 p = winChanceByPower(主角战力 / 敌人战力, 大境界差)：基础胜率 0.5 × r（战力翻倍正好 100%，不封顶），只有大境界不同时才有境界压制（除法），主角战力来自 playerAttributes(game)（含属性实物）；
- *   p ≥ 1（或 plan.autoWin）：战力碾压，直接判为胜利，不掷骰、不看抉择；
+ *   p ≥ 1（或 plan.autoWin）：战力碾压，直接判为胜利，不掷骰、不看抉择答案（抉择照常出现，只影响叙事和复盘）；
  *   p < 1：p + 正向评级加成之和（对方高大境界时除以 3^|d|）+ 负向评级加成之和 + 宝物 / 功法加成，最后截断到 [minWinChance, 1]；
  * - 其余：最终胜率 = winChanceWithAnswers（战力对比胜率 + 评级加成 + 宝物 / 功法加成），截断到 [minWinChance, 1] 后掷一次骰，赢了胜利（没有抉择时评级加成为 0）；
  *   输了再按 autoEscapeChance(运) 掷一次骰，成功就是成功逃遁，否则落败。主动逃跑成功在抉择时就结束了，不经过这里。
@@ -426,13 +434,14 @@ export function applyBattleResult(
         id: `item-${won.time.year}-${Math.floor(idRoll * 0x100000000).toString(36)}`,
         obtainedYear: won.time.year,
         grade: plan.lootGrade,
+        ...(plan.lootCategory !== 'consumable' && plan.lootStage !== undefined ? { stage: plan.lootStage } : {}),
         category: plan.lootCategory ?? 'artifact',
         effect: plan.lootEffect ?? null,
         ...(plan.lootTechniqueEffect !== undefined ? { techniqueEffect: plan.lootTechniqueEffect } : {}),
         ...(plan.lootCompatibility !== undefined ? { compatibility: plan.lootCompatibility } : {}),
       }
       won = { ...won, rng: rng2, inventory: [...won.inventory, item] }
-      events.push({ kind: 'system', text: `获得战利品：${loot.name}（${getRealm(plan.lootGrade)?.name ?? plan.lootGrade}·${loot.kind}）` })
+      events.push({ kind: 'system', text: `获得战利品：${loot.name}（${gradeLabel(plan.lootGrade, plan.lootCategory === 'consumable' ? undefined : plan.lootStage)}·${loot.kind}）` })
     }
     return { game: won, events }
   }

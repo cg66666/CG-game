@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatRealmStatus, locationLabel } from '@cg-game/engine'
+import { useDevEnabled } from '../devmode/useDevSettings'
 import { ageLifespanText, formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 
@@ -11,6 +12,7 @@ export function TopBar() {
   const ref = useRef<HTMLDivElement>(null)
   const game = useGameStore((s) => s.game)
   const newGame = useGameStore((s) => s.newGame)
+  const devEnabled = useDevEnabled()
 
   const startNewGame = () => {
     setOpen(false)
@@ -46,6 +48,15 @@ export function TopBar() {
           文字修仙
           <span className="hidden text-sm font-normal tracking-normal text-ink-soft sm:inline">（暂名）</span>
         </h1>
+        {devEnabled && (
+          <span
+            data-testid="dev-badge"
+            title="开发模式已开启：可随意修改存档、强制事件（设置页可关闭）"
+            className="rounded-sm border border-cinnabar px-1.5 py-0.5 text-[11px] leading-none tracking-wider whitespace-nowrap text-cinnabar"
+          >
+            开发模式
+          </span>
+        )}
       </div>
 
       <div className="flex min-w-0 flex-1 justify-center" aria-label="状态栏">

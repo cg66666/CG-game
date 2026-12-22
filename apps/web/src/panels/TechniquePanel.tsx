@@ -5,7 +5,7 @@ import {
   TECHNIQUES,
   TECHNIQUE_TYPE_LABELS,
   expToNextLevel,
-  getRealm,
+  gradeLabel,
   isTechniqueExpired,
   techniquePowerBonus,
   techniqueLevelName,
@@ -73,7 +73,7 @@ function TechniqueCard({ tech }: { tech: Technique }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-serif-cn text-base tracking-widest">《{tech.name}》</span>
-        <span className={`${TAG} border-line text-ink-soft`}>{getRealm(tech.grade)?.name ?? tech.grade}</span>
+        <span className={`${TAG} border-line text-ink-soft`}>{gradeLabel(tech.grade, tech.stage ?? 0)}</span>
         <span className={`${TAG} border-gold text-gold`}>{TECHNIQUE_TYPE_LABELS[tech.type]}</span>
         <span className={`${TAG} ${full ? 'border-cinnabar bg-cinnabar text-paper' : 'border-line text-ink'}`} data-testid="technique-level">
           {techniqueLevelName(tech)}

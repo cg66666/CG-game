@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { createLlmClient } from '@cg-game/llm'
 import { checkReady, getLogStore, loadSettings, PROXY_BASE_URL, saveSettings, toLlmConfig, defaultSettings, type LlmSettings } from '../llm'
+import { updateDevSettings, useDevSettings } from '../devmode/useDevSettings'
+import { AiLoading } from '../shell/AiLoading'
 import { btnCls, btnPrimaryCls, inputCls } from '../ui'
 
 type TestState =
@@ -25,6 +27,7 @@ export function SettingsPage() {
   const [saved, setSaved] = useState<'idle' | 'ok' | 'fail'>('idle')
   const [test, setTest] = useState<TestState>({ status: 'idle' })
   const env = defaultSettings()
+  const dev = useDevSettings()
 
   const patch = (p: Partial<LlmSettings>) => {
     setS((prev) => ({ ...prev, ...p }))
@@ -193,6 +196,7 @@ export function SettingsPage() {
             {saved === 'fail' && <span className="text-sm text-cinnabar">保存失败（浏览器禁止写入本地存储）</span>}
           </div>
 
+          {test.status === 'running' && <AiLoading text="正在测试连接" />}
           <div role="status" aria-live="polite" className="text-sm leading-relaxed break-words">
             {test.status === 'ok' && (
               <p className="m-0 border-l-2 border-gold pl-3">
@@ -202,6 +206,24 @@ export function SettingsPage() {
             {test.status === 'error' && <p className="m-0 border-l-2 border-cinnabar pl-3 text-cinnabar">{test.message}</p>}
           </div>
         </form>
+
+        <fieldset className="m-0 mt-5 border border-line p-3">
+          <legend className="px-1 font-serif-cn text-sm tracking-[0.3em] text-gold">开发模式</legend>
+          <label className="flex min-h-11 items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1.5 size-4 accent-cinnabar"
+              checked={dev.enabled}
+              onChange={(e) => updateDevSettings({ enabled: e.target.checked })}
+            />
+            <span>
+              <span className="block">开启开发模式</span>
+              <span className="block text-xs leading-relaxed text-ink-soft">
+                只存在本机浏览器。开着时游戏主页面出现「开发」面板，可以随意修改存档（境界、钱包、行囊等）、强制游历事件，方便测试；勾选即时生效，不用点「保存」。关闭后面板消失，所有强制项都不再生效。
+              </span>
+            </span>
+          </label>
+        </fieldset>
       </div>
     </main>
   )

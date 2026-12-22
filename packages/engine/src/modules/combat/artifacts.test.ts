@@ -42,8 +42,22 @@ const mid = (): GameState => ({ ...newGame('art'), realm: { realmId: 'lianti', s
 const text = (events: { text: string }[]) => events.map((e) => e.text)
 
 describe('战利品的类别与效果', () => {
+  it('炼体品级的战利品只有消耗品（炼体境没有实物和功法）', () => {
+    let g = newGame('lt')
+    let lianti = 0
+    for (let i = 0; i < 3000; i++) {
+      const r = planBattle(g)
+      g = r.game
+      if (r.plan.lootGrade !== 'lianti') continue
+      lianti++
+      expect(r.plan.lootCategory).toBe('consumable')
+    }
+    expect(lianti).toBeGreaterThan(100)
+  })
+
   it('planBattle 有战利品时掷出类别和效果，二者匹配；没有则都不存在', () => {
-    let g = newGame('cat')
+    // 用星辰境主角：战利品品级不低于主角，统计里不会混进只出消耗品的炼体品级
+    let g: GameState = { ...newGame('cat'), realm: { realmId: 'xingchen', stage: 0, cultivation: 0 } }
     let consumable = 0
     let technique = 0
     let withLoot = 0
@@ -75,7 +89,7 @@ describe('战利品的类别与效果', () => {
         expect(['combatWin', 'combatExp', 'combatGuard', 'meditationExp', 'attrPower']).toContain(p.lootEffect)
       }
     }
-    expect(effects.has('socialFavor')).toBe(false) // 交友模块接入前不掉
+    expect(effects.has('socialFavor')).toBe(false) // 交际模块接入前不掉
     expect(effects.size).toBe(9) // 3 种消耗品效果 + 4 种触发实物 + 1 种战力实物 + 功法
     // 消耗品 0.6；功法 0.4 × 0.15 = 0.06
     expect(consumable / withLoot).toBeGreaterThan(0.55)
@@ -222,10 +236,10 @@ describe('疗伤次数', () => {
   })
 
   it('免于养伤能避免养伤导致的坐化', () => {
-    const old: GameState = { ...healed(1), time: { year: 82, birthYear: -16 } } // 98 岁
+    const old: GameState = { ...healed(1), time: { year: 131, birthYear: -16 } } // 147 岁
     const r = applyBattleResult(old, plan(), 'defeat')
     expect(r.game.status).toBe('alive')
-    expect(ageOf(r.game.time)).toBe(98) // 战斗不耗时，免于养伤后年龄不变
+    expect(ageOf(r.game.time)).toBe(147) // 战斗不耗时，免于养伤后年龄不变
     expect(applyBattleResult({ ...old, buffs: { breakthroughBonus: 0, healCharges: 0 } }, plan(), 'defeat').game.status).toBe('dead')
   })
 

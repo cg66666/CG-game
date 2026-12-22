@@ -5,3 +5,6 @@ coverage
 *.local
 .env*
 !.env.example
+
+# 自动存档文件（apps/web/server/saveFiles.ts 写入，复制 saves/save.json 即可换电脑接着玩）
+saves/

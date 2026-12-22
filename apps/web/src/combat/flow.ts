@@ -12,6 +12,11 @@ import {
   battlePowerText,
   lootPromptText,
   locationTerrainText,
+  originPromptText,
+  placePromptText,
+  recentPromptText,
+  rememberRecent,
+  sceneEntry,
   rollPassives,
   ESCAPE_CHOICE_TEXT,
   OUTCOME_LABELS,
@@ -28,6 +33,7 @@ import {
   type BattlePlan,
   type Choice,
   type ChoicePlan,
+  type Enemy,
 } from '@cg-game/engine'
 import type { ChatMessage, LlmClient, ModelTier } from '@cg-game/llm'
 import { useGameStore, type CombatChoiceUi, type CombatPhase } from '../game/store'
@@ -175,17 +181,34 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+/** 已知对手（如交易里抢夺的行商）：身份已经生成好，不再调用 enemy.md 现生成敌人；战利品由调用方另行结算 */
+export interface KnownOpponent {
+  name: string
+  /** 称号或身份，如「行商」 */
+  title: string
+  /** 外貌与气息 */
+  appearance: string
+  /** 动手时的手段（1–3 样） */
+  abilities: string[]
+  /** 遭遇的具体小场景与景物意象（交易遭遇时 AI 写的）；没有就用所在地 */
+  scene?: string
+  mood?: string
+}
+
 /** 开战的选项 */
 export interface StartBattleOptions {
   /** 预先定好的安排（游历事件选择参加后传入）；不传就在当前所在地现掷一场 */
   plan?: BattlePlan
+  /** 已知对手：传了就跳过「生成敌人」，用它当敌人（plan 里的强弱照用，应当 hasLoot = false） */
+  opponent?: KnownOpponent
 }
 
 async function runBattle(
   ctrl: AbortController,
   prompts: Record<PromptKey, LoadedPrompt>,
   given: BattlePlan | undefined,
-): Promise<void> {
+  opponent: KnownOpponent | undefined,
+): Promise<BattleOutcome> {
   const signal = ctrl.signal
   const client = getLlmClient()
 
@@ -205,28 +228,57 @@ async function runBattle(
     power: battlePowerText(game, plan),
   }
 
-  // 2. 生成敌人
+  // 2. 生成敌人（已知对手直接用，不再生成）
   patchCombat(ctrl, { phase: 'preparing' })
   const enemyRealmText = formatRealm(plan.enemyRealm)
-  const er = await client.generateObject({
-    tier: prompts.enemy.tier,
-    temperature: prompts.enemy.temperature,
-    label: 'combat:enemy',
-    messages: render(prompts.enemy, {
-      realmSystem: base.realmSystem,
-      playerRealm: base.playerRealm,
-      enemyRealm: enemyRealmText,
-      tier: base.tier,
-      kind: plan.kind,
-      terrain: plan.terrain,
-      element: plan.element,
-      loot: lootPromptText(plan),
-    }),
-    schema: enemySchemaFor(plan.hasLoot),
-    signal,
-  })
-  signal.throwIfAborted()
-  const enemy = er.object
+  const generateEnemy = async (): Promise<Enemy> => {
+    const er = await client.generateObject({
+      tier: prompts.enemy.tier,
+      temperature: prompts.enemy.temperature,
+      label: 'combat:enemy',
+      messages: render(prompts.enemy, {
+        realmSystem: base.realmSystem,
+        playerRealm: base.playerRealm,
+        enemyRealm: enemyRealmText,
+        tier: base.tier,
+        kind: plan.kind,
+        terrain: plan.terrain,
+        element: plan.element,
+        loot: lootPromptText(plan),
+        // 按境界关联地域：敌人按敌人境界、战利品按品级；环境按所在地点
+        here: placePromptText(game),
+        enemyOrigin: originPromptText(game, plan.enemyRealm.realmId),
+        lootOrigin: plan.lootGrade ? originPromptText(game, plan.lootGrade) : '无',
+        recent: recentPromptText(game.recent, plan.hasLoot ? ['scenes', 'characters', 'items'] : ['scenes', 'characters']),
+      }),
+      schema: enemySchemaFor(plan.hasLoot, { characters: game.recent?.characters, items: plan.hasLoot ? game.recent?.items : [] }),
+      signal,
+    })
+    signal.throwIfAborted()
+    return er.object
+  }
+  const placeName = plan.terrain.replace(/（.*$/, '') || plan.terrain
+  const enemy: Enemy = opponent
+    ? {
+        name: opponent.name,
+        title: opponent.title,
+        appearance: opponent.appearance,
+        abilities: opponent.abilities.length > 0 ? opponent.abilities.slice(0, 3) : ['随身兵刃'],
+        scene: opponent.scene || placeName,
+        mood: opponent.mood ?? '',
+      }
+    : await generateEnemy()
+  // 新出现的环境、人物、物品写进去重缓存（已知对手在交易遭遇时已经记过）
+  if (!opponent) {
+    store().setGame(
+      rememberRecent(store().game, {
+        scenes: [sceneEntry(enemy.scene, enemy.mood)],
+        characters: [enemy.name],
+        items: plan.hasLoot ? [enemy.loot?.name] : [],
+      }),
+    )
+  }
+  const sceneText = enemy.mood ? `${enemy.scene}，${enemy.mood}` : enemy.scene
   store().appendEntry('system', `遭遇 ${enemy.name}（${enemy.title}，${enemyRealmText}）`)
   const enemyText = `${enemy.name}，${enemy.title}，${enemyRealmText}。${enemy.appearance.replace(/[。.]+$/, '')}。能力：${enemy.abilities.join('；')}`
 
@@ -251,6 +303,7 @@ async function runBattle(
         playerAge: base.playerAge,
         enemy: enemyText,
         terrain: base.terrain,
+        scene: sceneText,
         story: storyText(),
         tier: base.tier,
         power: base.power,
@@ -336,6 +389,7 @@ async function runBattle(
       playerAge: base.playerAge,
       enemy: enemyText,
       terrain: base.terrain,
+      scene: sceneText,
       story: storyText(),
       choices: choiceLines.length > 0 ? choiceLines.join('\n') : '（无）',
       outcome: OUTCOME_LABELS[resolved.outcome],
@@ -351,40 +405,46 @@ async function runBattle(
   // 5. 结算
   // 战利品只有「有」才算数；遭遇提示里不透露有没有
   store().commitResult(applyBattleResult(resolved.game, plan, resolved.outcome, plan.hasLoot ? enemy.loot : undefined, rolled.triggered))
+  return resolved.outcome
 }
 
 /**
  * 开始一场战斗：游历事件（传入预先定好的 plan）；不传 plan 时在当前所在地现掷一场（目前界面里没有这个入口）。
  * 已在战斗中、事件待选择中、生成地图中、已坐化、设置不可用时不开打。
+ * 返回这一战的结果（胜利 / 成功逃遁 / 落败，已经结算过）；没开打、出错或取消返回 null（这时什么也没结算）。
+ * 传 opponent 时用这个已知对手，不再生成敌人（交易里抢夺行商、黑吃黑用）。
  */
-export async function startBattle(options: StartBattleOptions = {}): Promise<void> {
+export async function startBattle(options: StartBattleOptions = {}): Promise<BattleOutcome | null> {
   const st = store()
-  if (st.combat || st.pendingEvent || st.mapProgress || st.game.status === 'dead') return
+  if (st.combat || st.pendingEvent || st.mapProgress || st.game.status === 'dead') return null
 
   let prompts: Record<PromptKey, LoadedPrompt>
   try {
     prompts = loadCombatPrompts()
   } catch (e) {
     st.appendEntry('system', `无法开战：${errorMessage(e)}`)
-    return
+    return null
   }
-  for (const tier of new Set(Object.values(prompts).map((p) => p.tier))) {
+  // 已知对手不用「生成敌人」的提示词
+  const used = options.opponent ? (Object.keys(prompts) as PromptKey[]).filter((k) => k !== 'enemy').map((k) => prompts[k]) : Object.values(prompts)
+  for (const tier of new Set(used.map((p) => p.tier))) {
     const notReady = checkReady(tier)
     if (notReady) {
       st.appendEntry('system', `无法开战：${notReady}。请先到设置页（#/settings）完成 LLM 配置。`)
-      return
+      return null
     }
   }
 
   const ctrl = new AbortController()
   st.setCombat({ phase: 'preparing', abort: ctrl })
   try {
-    await runBattle(ctrl, prompts, options.plan)
+    return await runBattle(ctrl, prompts, options.plan, options.opponent)
   } catch (e) {
     // 开新游戏打断的：状态已清空，不再追加提示
-    if (store().combat?.abort !== ctrl) return
+    if (store().combat?.abort !== ctrl) return null
     const msg = ctrl.signal.aborted ? '已取消' : errorMessage(e)
     store().appendEntry('system', `推演失败：${msg}，本次历练作废`)
+    return null
   } finally {
     if (store().combat?.abort === ctrl) store().setCombat(null)
   }

@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { nextRandom } from '../../random'
-import { fallbackItemData, grantItem, newGame, playerAttributes, upgradeSavedGame, type GameState } from '../../game'
-import { INCIDENTS, INCIDENT_RESULTS, finishItemIncident, incidentChance, incidentItemVars, rollIncident, type IncidentResult } from '../events'
+import { fallbackItemData, gainExternalExperience, grantItem, newGame, playerAttributes, rememberRecent, upgradeSavedGame, type GameState } from '../../game'
+import {
+  ENCOUNTER_HANDLERS,
+  EVENT_TABLE,
+  EVENT_TYPES,
+  INCIDENTS,
+  INCIDENT_RESULTS,
+  resolveEventContent,
+  finishItemIncident,
+  incidentItemVars,
+  incidentNarrateVars,
+  rollIncident,
+  type IncidentResult,
+} from '../events'
 import { extractVars, parsePrompt } from '../../prompts'
 import { ModuleRegistry } from '../../registry'
 import { modules } from '..'
@@ -12,9 +24,11 @@ import regionChildrenMd from './prompts/region-children.md?raw'
 import regionParentMd from './prompts/region-parent.md?raw'
 import regionSubtreeMd from './prompts/region-subtree.md?raw'
 import worldMd from './prompts/world.md?raw'
-import { LUCK, attributeSourceText, playerPower, type RealmState } from '../realm'
+import { LUCK, REALMS, REALM_NUMBERS, attributeSourceText, playerPower, requiredCultivation, type RealmState } from '../realm'
 import {
   MAP_CELL_COUNT,
+  ORIGIN_UNKNOWN_TEXT,
+  originPromptText,
   MAP_GEN,
   MAP_INSPIRATIONS,
   MAP_SCALES,
@@ -56,10 +70,12 @@ import {
   parentSchemaFor,
   planMapTask,
   requiredLevels,
+  mapTierOf,
   subtreeSchemaFor,
   syncMapLevels,
   taskKey,
   travelEstimate,
+  travelEventChance,
   travelTo,
   travelYearsPerHop,
   worldSchemaFor,
@@ -70,7 +86,7 @@ import {
   type MapAiShape,
   type MapTask,
 } from '.'
-import { wander, wanderEstimate } from './wander'
+import { wander, wanderEstimate, wanderEventChancePerYear, wanderMaxYears, wanderMeanYears, yearsUntilEvent } from './wander'
 import { estimateBattle, rewardLevelOf, riskLevelOf, rollTravelEvent } from './events'
 
 const realmAt = (realmId: string, stage = 0): RealmState => ({ realmId, stage, cultivation: 0 })
@@ -173,17 +189,20 @@ describe('数据表', () => {
     expect(MAP_SCALES).toHaveLength(17)
     expect(MAP_SCALES[0]!.name).toBe('地点')
     expect(MAP_SCALES[1]!.name).toBe('乡野')
-    expect(MAP_SCALES[16]!.name).toBe('混沌')
+    expect(MAP_SCALES[16]!.name).toBe('混沌海')
     expect(MAP_CELL_COUNT).toEqual([6, 8])
   })
 })
 
-describe('requiredLevels', () => {
-  it('o 为 1、14、15、16 时的边界', () => {
-    expect(requiredLevels(1)).toEqual([1, 2, 3])
-    expect(requiredLevels(14)).toEqual([14, 15, 16])
-    expect(requiredLevels(15)).toEqual([15, 16])
-    expect(requiredLevels(16)).toEqual([16])
+describe('mapTierOf / requiredLevels：过渡境界不扩地图', () => {
+  const TIERS = [1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 9, 10, 11, 12, 13, 14]
+  it.each(TIERS.map((t, i) => [i + 1, t] as const))('大境界序号 %i 的地图档位是 %i，可见 [t, t+2]', (order, t) => {
+    expect(mapTierOf(order)).toBe(t)
+    expect(requiredLevels(order)).toEqual([t, t + 1, t + 2])
+  })
+  it('档位读境界数据里的过渡标记：过渡境界的档位等于前一个境界', () => {
+    for (const r of REALMS) if (r.flags.transitional) expect(mapTierOf(r.order)).toBe(mapTierOf(r.order - 1))
+    expect(requiredLevels(16)).toEqual([14, 15, 16])
   })
   it('超出 1–16 报错', () => {
     expect(() => requiredLevels(0)).toThrow()
@@ -240,12 +259,10 @@ describe('createMapSkeleton：整棵树', () => {
     expect(JSON.parse(JSON.stringify(g)).map).toEqual(g.map)
   })
 
-  it('其他境界：天人境（4）建 4、5、6 级；道主（15）只有两级；创世（16）只有一级，格子就是地点', () => {
-    expect(levelsOf(startAt(realmAt('tianren')))).toEqual([4, 6])
-    expect(levelsOf(startAt(realmAt('daozhu')))).toEqual([15, 16])
-    const one = geoOf(startAt(realmAt('chuangshi')))
-    expect([one.lowestLevel, one.topLevel]).toEqual([16, 16])
-    expect(one.leaves).toHaveLength(one.root.cells.length)
+  it('其他境界：天人境（过渡）和日月境一样建 3、4、5 级；道主建 13–15 级；创世建 14–16 级', () => {
+    expect(levelsOf(startAt(realmAt('tianren')))).toEqual([3, 5])
+    expect(levelsOf(startAt(realmAt('daozhu')))).toEqual([13, 15])
+    expect(levelsOf(startAt(realmAt('chuangshi')))).toEqual([14, 16])
   })
 
   it('位置：currentLocation、locationChain、完整路径', () => {
@@ -406,11 +423,11 @@ describe('mapTasks：命名批次', () => {
     expect(new Set(r.tasks.map(taskKey)).size).toBe(r.tasks.length)
   })
 
-  it('只有两级可见（道主）时每个格子用 children，只有一级（创世）时只有 world', () => {
-    const two = mapTasks(withRealm(newGame('t2'), realmAt('daozhu'))).tasks
-    expect(two[0]).toMatchObject({ kind: 'name', mode: 'world' })
-    expect(two.slice(1).every((t) => t.kind === 'children' && t.level === 15)).toBe(true)
-    expect(mapTasks(withRealm(newGame('t3'), realmAt('chuangshi'))).tasks).toHaveLength(1)
+  it('高境界（创世）也是三级：一个 world，其余每个最高一级的格子用 subtree', () => {
+    const t = mapTasks(withRealm(newGame('t3'), realmAt('chuangshi'))).tasks
+    expect(t[0]).toMatchObject({ kind: 'name', mode: 'world', level: 16 })
+    expect(t.length).toBeGreaterThan(1)
+    expect(t.slice(1).every((x) => x.kind === 'subtree' && x.level === 15)).toBe(true)
   })
 
   it('批次并发上限在数值表里', () => {
@@ -530,28 +547,53 @@ describe('突破与回档：同步整理 + 补批次', () => {
   it('道境身死回到神境初期：只留主角所在的那个下级区域做新的最高一级，最低一级的每个格子补出占位的下级区域', () => {
     const g0 = settle(startAt(DAO), 'D')
     const before = geoOf(g0)
-    expect([before.lowestLevel, before.topLevel]).toEqual([13, 15])
+    expect([before.lowestLevel, before.topLevel]).toEqual([11, 13])
     const oldLoc = currentLocation(g0)!.cell
-    const z = oldLoc.region.parentCell!.region // 主角所在的 R_14
+    const z = oldLoc.region.parentCell!.region // 主角所在的 R_12
     const r = mapTasks(withRealm(g0, realmAt('shen')))
     const geo = geoOf(r.game)
-    expect([geo.lowestLevel, geo.topLevel]).toEqual([12, 14])
+    expect([geo.lowestLevel, geo.topLevel]).toEqual([10, 12])
     expect(geo.root.id).toBe(z.id)
     expect(geo.root.name).toBe(z.name)
     expect(geo.root.named).toBe(true)
     // 补批次：旧的最低一级的每个格子一个 children（只差一级）
     const oldLeaves = before.leaves.filter((c) => c.path[0] === z.parentCell!.index)
     expect(r.tasks).toHaveLength(oldLeaves.length)
-    expect(r.tasks.every((t) => t.kind === 'children' && t.level === 12)).toBe(true)
+    expect(r.tasks.every((t) => t.kind === 'children' && t.level === 10)).toBe(true)
     // 主角站到原来所在格子的新细分里
     const here = currentLocation(r.game)!
     expect(here.region.parentCell!.id).toBe(oldLoc.id)
-    expect(here.region.level).toBe(12)
-    expect(geo.leaves.every((c) => c.region.level === 12)).toBe(true)
+    expect(here.region.level).toBe(10)
+    expect(geo.leaves.every((c) => c.region.level === 10)).toBe(true)
     // 做完后没有任务
     const done = settle(r.game, 'E')
     expect(mapTasks(done).tasks).toEqual([])
     expect(hasUnnamedRegion(done)).toBe(false)
+  })
+
+  it('进入过渡境界（日月 → 天人）：地图档位不变，syncMapLevels 返回原对象', () => {
+    const g = settle(startAt(realmAt('riyue')), 'T')
+    expect(syncMapLevels(withRealm(g, realmAt('tianren')))).toEqual(withRealm(g, realmAt('tianren')))
+    const t = withRealm(g, realmAt('tianren'))
+    expect(syncMapLevels(t).map).toBe(g.map)
+    expect(mapTasks(t).tasks).toEqual([])
+  })
+
+  it.each([
+    ['融天', 'rongtian', 'rongtian', [5, 7], [4, 6]],
+    ['神境', 'shen', 'shen', [12, 14], [10, 12]],
+  ] as const)('旧存档迁移：%s按旧规则建的树整体下移后，位置合法、几何能 hydrate、整理后稳定', (_n, id, _unused, oldLv, newLv) => {
+    // 旧层级 [oldLv[0], oldLv[1]] 恰好是某个非过渡境界在新规则下的档位：先按它建树，再换成真实境界
+    const fake = REALMS.filter((r) => !r.flags.transitional)[oldLv[0] - 1]!
+    const old = settle(createMapSkeleton(withRealm(newGame('mig'), realmAt(fake.id))), 'M')
+    expect(levelsOf(old)).toEqual([oldLv[0], oldLv[1]])
+    const r = syncMapLevels(withRealm(old, realmAt(id)))
+    const geo = geoOf(r)
+    expect([geo.lowestLevel, geo.topLevel]).toEqual(newLv)
+    expect(geo.leaves.map((c) => c.id)).toContain(r.map!.locationCellId)
+    expect(geo.leaves.every((c) => c.region.level === newLv[0])).toBe(true)
+    expect(syncMapLevels(r)).toBe(r)
+    expect(hasUnnamedRegion(settle(r, 'N2'))).toBe(false)
   })
 
   it('境界没变、地图完整时 mapTasks 原样返回 game', () => {
@@ -590,8 +632,8 @@ describe('planMapTask：提示词变量齐全，输出名与提示词一致', ()
     const g0 = startAt(realmAt('lianti'))
     const t0 = mapTasks(g0).tasks
     cases.push([g0, t0[0]!], [g0, t0[1]!])
-    const dz = startAt(realmAt('daozhu'))
-    cases.push([dz, mapTasks(dz).tasks[1]!])
+    const dd = mapTasks(withRealm(settle(startAt(DAO)), realmAt('shen')))
+    cases.push([dd.game, dd.tasks[0]!])
     const g1 = mapTasks(withRealm(settle(g0), realmAt('xingchen'))).game
     cases.push([g1, mapTasks(g1).tasks[0]!])
 
@@ -750,18 +792,18 @@ describe('游历的保底经验', () => {
   const g = settle(startAt(realmAt('lianti')))
   const near = nearestLeaf(g)
 
-  it('保底经验是打坐速度的一半：炼体每年 25', () => {
+  it('保底经验是打坐速度的一半：炼体每年 12', () => {
     const r = travelTo(g, near.id)
-    expect(r.game.realm.cultivation).toBe(25)
-    expect(r.events[1]!.text).toBe('一路游历，修为 +25')
-    expect(travelEstimate(g, near.id).exp).toBe(25)
+    expect(r.game.realm.cultivation).toBe(12)
+    expect(r.events[1]!.text).toBe('一路游历，修为 +12')
+    expect(travelEstimate(g, near.id).exp).toBe(12)
   })
 
   it('远处的地点年数多，保底经验按年数算，但最多涨到临破线', () => {
     const far = farthestLeaf(g)
     const info = travelEstimate(g, far.id)
     expect(info.years).toBeGreaterThanOrEqual(3)
-    expect(info.exp).toBe(60) // 炼体一境临破线 60，25 × 年数 ≥ 75
+    expect(info.exp).toBe(60) // 炼体一境临破线 60，12 × 年数 ≥ 60
     const r = travelTo(g, far.id)
     expect(r.game.realm.cultivation).toBe(60)
     expect(r.events[1]!.text).toBe('一路游历，修为 +60，已至临破')
@@ -777,7 +819,7 @@ describe('游历的保底经验', () => {
   })
 
   it('路上寿元耗尽会坐化，坐化后不再掷事件', () => {
-    const old = { ...g, time: { ...g.time, year: 83 } } // 99 岁，寿元 100
+    const old = { ...g, time: { ...g.time, year: 133 } } // 149 岁，寿元 150
     const r = travelTo(old, near.id)
     expect(r.game.status).toBe('dead')
     expect(r.events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
@@ -811,21 +853,34 @@ describe('游历事件', () => {
   const base = settle(startAt(realmAt('lianti')))
   const N = 3000
   const samples = Array.from({ length: N }, (_, i) => rollTravelEvent({ ...base, rng: (i * 2654435761) >>> 0 }))
+  // 战斗概率只有 5%（用户 2026-12-04 定），战斗相关的统计用更大的样本：只取掷出战斗的种子，再按种子顺序取够数量
+  const combatEvents = (() => {
+    const out: Extract<NonNullable<(typeof samples)[number]['event']>, { type: 'combat' }>[] = []
+    for (let i = 0; out.length < 500 && i < 60_000; i++) {
+      const r = rollTravelEvent({ ...base, rng: (i * 2654435761 + 17) >>> 0 }, { alwaysEvent: true })
+      if (r.event?.type === 'combat') out.push(r.event)
+    }
+    return out
+  })()
 
-  it('事件概率约 eventChance', () => {
+  it('赶路等同于游历：每次移动遇事概率约 travelEventChance()（1 − WANDER.noEventChance = 0.96）', () => {
+    expect(travelEventChance()).toBeCloseTo(0.96, 9)
     const p = samples.filter((s) => s.event).length / N
-    expect(Math.abs(p - TRAVEL_EVENTS.eventChance)).toBeLessThan(0.04)
+    expect(Math.abs(p - travelEventChance())).toBeLessThan(0.04)
   })
 
-  it('战斗按 roll 判定：不可避免的比例约 unavoidableChance；其他占位类型一定可避免，天灾一定不可避免', () => {
+  it('战斗按 roll 判定：不可避免的比例约 unavoidableChance；其他类型一定可避免', () => {
     const events = samples.flatMap((s) => (s.event ? [s.event] : []))
-    const combat = events.filter((e) => e.type === 'combat')
-    expect(combat.length).toBeGreaterThan(300)
+    const combat = combatEvents
+    expect(combat.length).toBeGreaterThanOrEqual(500)
     const p = combat.filter((e) => !e.avoidable).length / combat.length
-    expect(Math.abs(p - TRAVEL_EVENTS.unavoidableChance)).toBeLessThan(0.05)
+    expect(TRAVEL_EVENTS.unavoidableChance).toBe(0.25) // 用户 2026-12-04 定：25% 的战斗开场不能避开
+    expect(Math.abs(p - TRAVEL_EVENTS.unavoidableChance)).toBeLessThan(0.08) // 样本 500 场，标准差约 2%，固定种子
     for (const e of events) {
       if (e.type === 'combat') continue
-      expect(e.avoidable).toBe(e.type !== 'calamity')
+      // 不出卡的内容（机缘）avoidable 为 false，不可避开的内容（历险·天灾）也是 false，其余一定可避免
+      const c = resolveEventContent(e.type, e.path)!
+      expect(e.avoidable).toBe(c.card && c.avoidable === 'always')
       expect(e.context).toBe('travel')
     }
   })
@@ -889,7 +944,7 @@ describe('游历事件', () => {
     expect(rewardLevelOf({ ...plan, offset: 2, hasLoot: false })).toBe(2)
     expect(rewardLevelOf({ ...plan, offset: 0, hasLoot: true })).toBe(1)
     expect(rewardLevelOf({ ...plan, offset: 3, hasLoot: true })).toBe(2)
-    const seen = samples.flatMap((s) => (s.event?.type === 'combat' ? [s.event] : []))
+    const seen = combatEvents
     expect(seen.length).toBeGreaterThan(100)
     for (const e of seen.slice(0, 300)) {
       expect(e.estimate.reward.hint.includes(TRAVEL_EVENTS.lootHint)).toBe(e.plan.hasLoot)
@@ -1186,20 +1241,62 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
   /** 临时改数值表，用完还原 */
   const withWander = <T,>(patch: Partial<typeof WANDER>, fn: () => T): T => {
     const old = { ...WANDER }
-    const oldChance = INCIDENTS.baseChancePerYear
     Object.assign(WANDER, patch)
-    INCIDENTS.baseChancePerYear = 0 // 这一组测试不关心非交互小事件，关掉它们，结果才确定
     try {
       return fn()
     } finally {
       Object.assign(WANDER, old)
-      INCIDENTS.baseChancePerYear = oldChance
     }
   }
-  const yearsOf = (events: { text: string }[]) => Number(/游历 (\d+) 年/.exec(events.find((e) => /^游历 \d+ 年/.test(e.text))!.text)![1])
+  const spentOf = (ev: ReturnType<typeof wander>['event']) => (ev?.type === 'encounter' ? ev.incident?.spentYears ?? 0 : 0)
+  const yearsOf = (events: { text: string }[]) => Number(/游历 ([\d,]+) 年/.exec(events.find((e) => /^游历 [\d,]+ 年/.test(e.text))!.text)![1]!.replace(/,/g, ''))
 
-  it('数值表：每年遇事 40%，最多 10 年', () => {
-    expect(WANDER).toEqual({ eventChancePerYear: 0.4, maxYears: 10 })
+  it('数值表：上限 = 当前境界寿元 × 2%，走满上限都没遇事的概率 4%', () => {
+    expect(WANDER).toEqual({ lifespanRatio: 0.02, noEventChance: 0.04 })
+  })
+
+  it('各境界的上限：炼体 3、星辰 6、日月 20、天人 40、融天 100、化天 300、通天 1000、踏天 3000、苍穹 1 万、轮回 4 万、假神 10 万；神境及以上沿用假神', () => {
+    const expected: Record<string, number> = {
+      lianti: 3, xingchen: 6, riyue: 20, tianren: 40, rongtian: 100, huatian: 300, tongtian: 1000, tatian: 3000,
+      cangqiong: 10_000, lunhui: 40_000, jiashen: 100_000, shen: 100_000, dao: 100_000,
+    }
+    for (const [id, n] of Object.entries(expected)) expect([id, wanderMaxYears(id)]).toEqual([id, n])
+    expect(REALM_NUMBERS['shen']!.lifespan).toBeNull()
+    expect(wanderMaxYears('daowuya')).toBe(100_000)
+    expect(wanderMaxYears('不存在')).toBe(1)
+    // 上限按当前境界的寿元算；比例可调，最少 1 年
+    withWander({ lifespanRatio: 0.04 }, () => expect(wanderMaxYears('lianti')).toBe(6))
+    withWander({ lifespanRatio: 0.0001 }, () => expect(wanderMaxYears('lianti')).toBe(1))
+  })
+
+  it('每年遇事概率 p = 1 − 0.04^(1/上限)：炼体约 65.8%、星辰约 41.5%、融天约 3.17%；走满上限都没遇事恰为 4%；平均耗时', () => {
+    expect(wanderEventChancePerYear(wanderMaxYears('lianti'))).toBeCloseTo(1 - 0.04 ** (1 / 3), 9)
+    expect(wanderEventChancePerYear(wanderMaxYears('xingchen'))).toBeCloseTo(0.415, 3)
+    expect(wanderEventChancePerYear(wanderMaxYears('rongtian'))).toBeCloseTo(0.0317, 4)
+    for (const id of ['lianti', 'xingchen', 'tianren', 'rongtian', 'jiashen']) {
+      const n = wanderMaxYears(id)
+      expect((1 - wanderEventChancePerYear(n)) ** n).toBeCloseTo(0.04, 9)
+    }
+    expect(wanderMeanYears('lianti')).toBeCloseTo(0.96 / (1 - 0.04 ** (1 / 3)), 6) // ≈ 1.459
+    expect(wanderMeanYears('jiashen')).toBeGreaterThan(29_000)
+    expect(wanderMeanYears('jiashen')).toBeLessThan(30_500)
+    // 极端取值
+    withWander({ noEventChance: 0 }, () => {
+      expect(wanderEventChancePerYear(10)).toBe(1)
+      expect(wanderMeanYears('lianti')).toBe(1)
+    })
+    withWander({ noEventChance: 1 }, () => {
+      expect(wanderEventChancePerYear(10)).toBe(0)
+      expect(wanderMeanYears('lianti')).toBe(3)
+    })
+  })
+
+  it('几何分布取样：p 为 1 时第 1 年，p 为 0 永不遇事，其余向上取整且不小于 1', () => {
+    expect(yearsUntilEvent(1, 0.5)).toBe(1)
+    expect(yearsUntilEvent(0, 0.5)).toBe(Infinity)
+    expect(yearsUntilEvent(0.5, 0)).toBe(1)
+    expect(yearsUntilEvent(0.5, 0.5)).toBe(1) // ln 0.5 / ln 0.5 = 1
+    expect(yearsUntilEvent(0.5, 0.9)).toBe(4) // ln 0.1 / ln 0.5 ≈ 3.32
   })
 
   it('本地游历：不用赶路，开头写「你在 XX 一带游历……」，结束位置在这片乡野里并记为去过', () => {
@@ -1230,32 +1327,29 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
     expect(wanderEstimate(g, local.id)).toEqual({ local: true, years: 0 })
   })
 
-  it('遇事即停：返回事件（游历途中），游历年数不超过上限，平均约 1/0.4 年', () => {
+  it('遇事即停：返回事件（游历途中），游历年数不超过上限（炼体 3 年，机缘的耽搁另算），平均约 1.46 年', () => {
     let total = 0
     let n = 0
-    const oldChance = INCIDENTS.baseChancePerYear
-    INCIDENTS.baseChancePerYear = 0
     for (let i = 0; i < 600; i++) {
       const r = wander({ ...g, rng: (i * 2654435761) >>> 0 }, local.id)
       if (!r.event) continue
       n++
       total += yearsOf(r.events)
       expect(r.event.context).toBe('wander')
-      expect(yearsOf(r.events)).toBeLessThanOrEqual(WANDER.maxYears)
+      expect(yearsOf(r.events) - spentOf(r.event)).toBeLessThanOrEqual(wanderMaxYears('lianti'))
       // 事件的地形取结束时停下的那个地点
       if (r.event.type === 'combat') expect(r.event.plan.terrain).toBe(locationTerrainText(r.game))
       expect(currentLocation(r.game)!.region.id).toBe(local.id)
       // 遇事就结束：没有「未遇奇事」
       expect(r.events.some((e) => e.text.includes('未遇奇事'))).toBe(false)
     }
-    INCIDENTS.baseChancePerYear = oldChance
-    expect(n).toBeGreaterThan(560) // 1 − 0.6¹⁰ ≈ 99.4% 的游历会遇事
-    expect(total / n).toBeGreaterThan(2.0)
-    expect(total / n).toBeLessThan(3.0)
+    expect(n).toBeGreaterThan(570) // 99% 的游历会遇事
+    expect(total / n).toBeGreaterThan(1.05)
+    expect(total / n).toBeLessThan(1.5) // 理论 1.2 年，另加机缘耽搁
   })
 
-  it('每年遇事概率为 0 时：10 年都没遇事，按上限结束，写「游历多年，未遇奇事」，保底经验停在临破线', () => {
-    withWander({ eventChancePerYear: 0 }, () => {
+  it('永不遇事时（上限调成 10 年）：10 年都没遇事，按上限结束，写「游历多年，未遇奇事」，保底经验停在临破线', () => {
+    withWander({ noEventChance: 1, lifespanRatio: 10 / 150 }, () => {
       const r = wander(g, local.id)
       expect(r.event).toBeUndefined()
       expect(r.game.time.year).toBe(g.time.year + 10)
@@ -1268,7 +1362,7 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
   })
 
   it('已经临破的：写「游历见闻虽多，修为已至临破」，时间照花，修为不涨', () => {
-    withWander({ eventChancePerYear: 0, maxYears: 3 }, () => {
+    withWander({ noEventChance: 1, lifespanRatio: 3 / 150 }, () => {
       const r = wander(withRealm(g, { ...g.realm, cultivation: 60 }), local.id)
       expect(r.events.find((e) => /^游历 3 年/.test(e.text))!.text).toBe('游历 3 年，游历见闻虽多，修为已至临破')
       expect(r.game.realm.cultivation).toBe(60)
@@ -1281,18 +1375,18 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
       id: 't1', name: '青木诀', kind: '心法', description: '吐纳', grade: 'lianti', type: 'passive' as const, effect: 'combatWin' as const,
       compatibility: 1, level: 0 as const, exp: 0, mounted: true, obtainedYear: 0,
     }
-    withWander({ eventChancePerYear: 0, maxYears: 2 }, () => {
+    withWander({ noEventChance: 1 }, () => {
       const r = wander({ ...g, techniques: [t] }, local.id)
-      expect(r.game.realm.cultivation).toBe(50) // 2 年 × 25
-      expect(r.events.find((e) => /^游历 2 年/.test(e.text))!.text).toBe('游历 2 年，修为 +50')
-      expect(r.game.techniques[0]!.exp).toBe(2) // 每年 +1 经验
+      expect(r.game.realm.cultivation).toBe(36) // 3 年 × 12
+      expect(r.events.find((e) => /^游历 3 年/.test(e.text))!.text).toBe('游历 3 年，修为 +36')
+      expect(r.game.techniques[0]!.exp).toBe(3) // 每年 +1 经验
       expect(wander(g, local.id).game.techniques).toEqual([])
     })
   })
 
   it('轮回境及以上没有保底经验：只写年数', () => {
     const l = settle(startAt(realmAt('lunhui')), 'W')
-    withWander({ eventChancePerYear: 0, maxYears: 2 }, () => {
+    withWander({ noEventChance: 1, lifespanRatio: 2 / REALM_NUMBERS['lunhui']!.lifespan! }, () => {
       const r = wander(l, currentLocation(l)!.region.id)
       expect(r.events.find((e) => /^游历 2 年/.test(e.text))!.text).toBe('游历 2 年')
       expect(r.game.realm).toEqual(l.realm)
@@ -1300,8 +1394,8 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
   })
 
   it('寿元耗尽时停止：坐化、不再掷事件、位置不变', () => {
-    withWander({ eventChancePerYear: 1 }, () => {
-      const old = { ...g, time: { ...g.time, year: 83 } } // 99 岁，寿元 100
+    withWander({ noEventChance: 0 }, () => {
+      const old = { ...g, time: { ...g.time, year: 133 } } // 149 岁，寿元 150
       const r = wander(old, local.id)
       expect(r.game.status).toBe('dead')
       expect(r.event).toBeUndefined()
@@ -1312,7 +1406,7 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
   })
 
   it('赶路途中寿元耗尽也立即停止，不开始游历', () => {
-    const old = { ...g, time: { ...g.time, year: 99 } }
+    const old = { ...g, time: { ...g.time, year: 149 } }
     const r = wander(old, elsewhere.id)
     expect(r.game.status).toBe('dead')
     expect(r.event).toBeUndefined()
@@ -1322,7 +1416,7 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
   it('道境步时在游历中超限：身死回档神境初期，立即停止', () => {
     const d = settle(startAt(DAO), 'W')
     const dd: GameState = { ...d, daoStepStartYear: d.time.year + 2 - 1_000_000 }
-    withWander({ eventChancePerYear: 0 }, () => {
+    withWander({ noEventChance: 1, lifespanRatio: 0.1 }, () => {
       const r = wander(dd, currentLocation(dd)!.region.id)
       expect(r.game.realm.realmId).toBe('shen')
       expect(r.event).toBeUndefined()
@@ -1352,7 +1446,7 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
     const lowest = geoOf(g2).lowestLevel
     const reg = currentLocation(g2)!.region
     expect(reg.level).toBe(lowest)
-    withWander({ eventChancePerYear: 0, maxYears: 1 }, () => {
+    withWander({ noEventChance: 1, lifespanRatio: 1 / REALM_NUMBERS['xingchen']!.lifespan! }, () => {
       const r = wander(g2, reg.id)
       expect(r.events[0]!.text).toBe(`你在${reg.name}一带游历……`)
       expect(currentLocation(r.game)!.region.id).toBe(reg.id)
@@ -1363,9 +1457,130 @@ describe('游历 wander：在一片最低一级区域里游历，遇第一件事
     const hit = Array.from({ length: 50 }, (_, i) => rollTravelEvent({ ...g, rng: i + 3 })).find((x) => x.event)!
     expect(hit.event!.context).toBe('travel')
   })
+
+  it('走满上限都没遇事的概率约 4%（炼体、星辰，固定境界大样本）', () => {
+    for (const [realmId, n] of [['lianti', 4000], ['xingchen', 3000]] as const) {
+      const base = settle(startAt(realmAt(realmId)), 'W')
+      const reg = currentLocation(base)!.region
+      let none = 0
+      for (let i = 0; i < n; i++) {
+        const r = wander({ ...base, luck: 0, rng: (i * 2654435761 + 12345) >>> 0 }, reg.id)
+        if (!r.event) {
+          none++
+          expect(yearsOf(r.events)).toBe(wanderMaxYears(realmId))
+        }
+      }
+      expect(none / n).toBeGreaterThan(0.02) // 理论 4%（4000 次约 160 次）
+      expect(none / n).toBeLessThan(0.06)
+    }
+  })
+
+  it('高境界（假神，上限 10 万年）也能很快游历完：200 次 < 2 秒，年数不超过上限，时间一次性推进', () => {
+    const j = settle(startAt(realmAt('jiashen')), 'W')
+    const reg = currentLocation(j)!.region
+    const t0 = Date.now()
+    let total = 0
+    for (let i = 0; i < 200; i++) {
+      const r = wander({ ...j, rng: (i * 2654435761 + 7) >>> 0 }, reg.id)
+      const y = yearsOf(r.events)
+      total += y
+      expect(y - spentOf(r.event)).toBeLessThanOrEqual(100_000)
+      expect(r.game.time.year).toBe(j.time.year + y)
+    }
+    expect(Date.now() - t0).toBeLessThan(2000)
+    expect(total / 200).toBeGreaterThan(5_000) // 理论平均约 2.15 万年
+  })
+
+  it('一次性推进与逐年等价：保底经验线性累加、封顶临破线；功法修炼按总年数计', () => {
+    const t = {
+      id: 't1', name: '青木诀', kind: '心法', description: '吐纳', grade: 'lianti', type: 'passive' as const, effect: 'combatWin' as const,
+      compatibility: 1, level: 0 as const, exp: 0, mounted: true, obtainedYear: 0,
+    }
+    withWander({ noEventChance: 1, lifespanRatio: 3 / 150 }, () => {
+      const r = wander({ ...g, techniques: [t] }, local.id) // 3 年 × 12 = 36，未封顶
+      expect(r.game.realm.cultivation).toBe(36)
+      expect(r.game.techniques[0]!.exp).toBe(3)
+    })
+    withWander({ noEventChance: 1, lifespanRatio: 6 / 150 }, () => {
+      const r = wander({ ...g, techniques: [t] }, local.id) // 6 年 × 12 = 72，封顶临破线 60
+      expect(r.game.realm.cultivation).toBe(60)
+      expect(r.game.techniques[0]!.exp).toBe(6)
+    })
+  })
+
+  it('坐化截断：高境界剩 10 年寿元时游历按实际年数结算，立即坐化、不再掷事件', () => {
+    const j = settle(startAt(realmAt('jiashen')), 'W')
+    const reg = currentLocation(j)!.region
+    const old: GameState = { ...j, time: { ...j.time, year: j.time.birthYear + 5_000_000 - 10 } } // 年龄 = 寿元 − 10
+    withWander({ noEventChance: 1 }, () => {
+      const r = wander(old, reg.id)
+      expect(r.game.status).toBe('dead')
+      expect(r.event).toBeUndefined()
+      expect(yearsOf(r.events)).toBe(10)
+      expect(r.game.time.year).toBe(old.time.year + 10)
+      expect(r.events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
+      expect(r.game.map!.locationCellId).toBe(old.map!.locationCellId)
+    })
+  })
+
+  it('开发模式强制：不传 overrides 与原来完全一致', () => {
+    for (let i = 0; i < 30; i++) {
+      const gi = { ...g, rng: (i * 2654435761) >>> 0 }
+      expect(rollTravelEvent(gi, undefined)).toEqual(rollTravelEvent(gi))
+      expect(rollTravelEvent(gi, {})).toEqual(rollTravelEvent(gi))
+    }
+  })
+
+  it('开发模式强制：alwaysEvent 每次赶路都遇事', () => {
+    for (let i = 0; i < 200; i++) {
+      const r = rollTravelEvent({ ...g, rng: (i * 2654435761) >>> 0 }, { alwaysEvent: true })
+      expect(r.event).not.toBeNull()
+      expect(r.event!.context).toBe('travel')
+    }
+  })
+
+  it('开发模式强制：forceType 强制类型，「可避免」仍按事件表（除战斗外都可避免）', () => {
+    for (const type of EVENT_TYPES) {
+      for (let i = 0; i < 20; i++) {
+        const r = rollTravelEvent({ ...g, rng: (i * 2654435761) >>> 0 }, { alwaysEvent: true, forceType: type })
+        expect(r.event!.type).toBe(type)
+        const c = resolveEventContent(type, r.event!.path)!
+        // 不出卡的内容（机缘）avoidable 为 false；always 的一定可避免，never 的（天灾）一定不可避免
+        if (!c.card) expect(r.event!.avoidable).toBe(false)
+        else if (c.avoidable === 'always') expect(r.event!.avoidable).toBe(true)
+        else if (c.avoidable === 'never') expect(r.event!.avoidable).toBe(false)
+      }
+    }
+  })
+
+  it('开发模式强制：只给 forceType 不给 alwaysEvent，有没有事仍按概率掷（有事时类型被强制）', () => {
+    const rs = Array.from({ length: 300 }, (_, i) => rollTravelEvent({ ...g, rng: (i * 2654435761) >>> 0 }, { forceType: 'trade' }))
+    expect(rs.some((r) => r.event === null)).toBe(true)
+    for (const r of rs) if (r.event) expect(r.event.type).toBe('trade')
+  })
+
+
+  it('开发模式强制：wander 的 alwaysEvent 第一年就遇事、forceType 强制类型；不传则行为不变', () => {
+    withWander({}, () => {
+      const plain = wander(g, local.id)
+      expect(wander(g, local.id, undefined)).toEqual(plain)
+      expect(wander(g, local.id, {})).toEqual(plain)
+      for (const type of EVENT_TYPES) {
+        const r = wander(g, local.id, { alwaysEvent: true, forceType: type })
+        expect(r.event?.type).toBe(type)
+        expect(r.event!.context).toBe('wander')
+        expect(yearsOf(r.events)).toBe(1 + spentOf(r.event!))
+      }
+      for (let i = 0; i < 30; i++) {
+        const r = wander({ ...g, rng: (i * 2654435761) >>> 0 }, local.id, { alwaysEvent: true })
+        expect(r.event).toBeDefined()
+        expect(yearsOf(r.events)).toBe(1 + spentOf(r.event!)) // 第一年就遇事（机缘的耽搁另算）
+      }
+    })
+  })
 })
 
-describe('游历中的非交互小事件与运', () => {
+describe('奇遇·机缘与运', () => {
   const g0 = settle(startAt(realmAt('lianti')), 'I')
   const local = currentLocation(g0)!.region
   const withWander = <T,>(patch: Partial<typeof WANDER>, fn: () => T): T => {
@@ -1377,22 +1592,19 @@ describe('游历中的非交互小事件与运', () => {
       Object.assign(WANDER, old)
     }
   }
-  const yearsOf = (events: { text: string }[]) => Number(/游历 (\d+) 年/.exec(events.find((e) => /^游历 \d+ 年/.test(e.text))!.text)![1])
+  const yearsOf = (events: { text: string }[]) => Number(/游历 ([\d,]+) 年/.exec(events.find((e) => /^游历 [\d,]+ 年/.test(e.text))!.text)![1]!.replace(/,/g, ''))
   const luckyGame: GameState = { ...g0, luck: 100 }
   const tech = {
     id: 't1', name: '青木诀', kind: '心法', description: '吐纳', grade: 'lianti', type: 'passive' as const, effect: 'combatWin' as const,
     compatibility: 1, level: 0 as const, exp: 0, mounted: true, obtainedYear: 0,
   }
-  /** 临时把结果固定成某一种（好坏比例和各结果的权重都改），用完还原 */
+  /** 临时把结果固定成某一种（各结果的占比都改），用完还原 */
   const force = <T,>(result: IncidentResult, fn: () => T): T => {
-    const oldRatio = INCIDENTS.goodRatio
     const oldWeights = Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.weight]))
-    INCIDENTS.goodRatio = INCIDENT_RESULTS[result].kind === 'good' ? 1 : 0
     for (const [k, d] of Object.entries(INCIDENT_RESULTS)) d.weight = k === result ? 1 : 0
     try {
       return fn()
     } finally {
-      INCIDENTS.goodRatio = oldRatio
       for (const [k, d] of Object.entries(INCIDENT_RESULTS)) d.weight = oldWeights[k]!
     }
   }
@@ -1414,27 +1626,27 @@ describe('游历中的非交互小事件与运', () => {
     }
     throw new Error('没有触发')
   }
-  const withIncidents = <T,>(base: number, fn: () => T): T => {
-    const old = INCIDENTS.baseChancePerYear
-    INCIDENTS.baseChancePerYear = base
-    try {
-      return fn()
-    } finally {
-      INCIDENTS.baseChancePerYear = old
-    }
-  }
+  /** 强制正式事件为奇遇·机缘（开发模式的强制项：模块 + 内容） */
+  const ENC = { forceType: 'encounter', forceContent: { encounter: ['fortune'] } } as const
 
-  it('数值表：运 0–100，初始 40–60；每年 25%（运 50）、八成好事；每种结果有权重和 luckCost', () => {
+  it('数值表：运 0–100，初始 40–60；机缘内占比（悟道 3%、小挫折 5%、其余 92% 按原好事比例）；频率不看运；每种结果有占比和 luckCost', () => {
     expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50 })
-    expect(INCIDENTS).toMatchObject({ baseChancePerYear: 0.25, goodRatio: 0.8, expRatio: 0.1, breakthroughBonus: 0.03, techniqueExp: 2, itemHigherGradeChance: 0.05, powerBonusRatio: 0.01, expLossRatio: 0.05, delayYears: 1 })
+    expect('baseChancePerYear' in INCIDENTS).toBe(false)
+    expect('maxChancePerYear' in INCIDENTS).toBe(false)
+    expect('goodRatio' in INCIDENTS).toBe(false) // 用户 2026-12-08：权重改成机缘内的绝对占比
+    expect(INCIDENTS).toMatchObject({ expRatio: 0.1, breakthroughBonus: 0.03, techniqueExp: 2, itemHigherGradeChance: 0.05, powerBonusRatio: 0.01, enlightenmentExpRatio: 0.5, enlightenmentBreakthroughBonus: 0.1, expLossRatio: 0.05, delayYears: 1 })
     expect('luckCostPerIncident' in INCIDENTS).toBe(false)
-    const good = Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'good')
-    const bad = Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'bad')
-    expect(good.map(([k, d]) => [k, d.weight])).toEqual([['exp', 0.33], ['technique', 0.12], ['heal', 0.08], ['breakthrough', 0.12], ['item', 0.2], ['attr', 0.15]])
-    expect(good.reduce((n, [, d]) => n + d.weight, 0)).toBeCloseTo(1, 9)
-    expect(bad.map(([k, d]) => [k, d.weight])).toEqual([['expLoss', 0.5], ['delay', 0.5]])
+    const w = Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.weight]))
+    expect(Object.values(w).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9)
+    expect(w.enlightenment).toBeCloseTo(0.03, 9)
+    expect(w.expLoss! + w.delay!).toBeCloseTo(0.05, 9)
+    expect(w.expLoss).toBeCloseTo(0.025, 9)
+    const old: Record<string, number> = { exp: 0.33, technique: 0.12, heal: 0.08, breakthrough: 0.12, item: 0.2, attr: 0.15 }
+    for (const [k, v] of Object.entries(old)) expect(w[k], k).toBeCloseTo(0.92 * v, 9)
+    expect(Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'bad').map(([k]) => k)).toEqual(['expLoss', 'delay'])
+    expect(INCIDENT_RESULTS.enlightenment.kind).toBe('good')
     expect(Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.luckCost]))).toEqual({
-      exp: 3, technique: 3, heal: 2, breakthrough: 4, item: { sameGrade: 6, higherGrade: 10 }, attr: 8, expLoss: 1, delay: 1,
+      exp: 3, technique: 3, heal: 2, breakthrough: 4, item: { sameGrade: 6, higherGrade: 10 }, attr: 8, enlightenment: 15, expLoss: 1, delay: 1,
     })
   })
 
@@ -1447,20 +1659,17 @@ describe('游历中的非交互小事件与运', () => {
     expect(Number.isInteger(newGame('luck-1').luck)).toBe(true)
   })
 
-  it('触发概率 = clamp(0.25 × 运 / 50, 0, 0.5)；运为 0 不再触发', () => {
-    expect(incidentChance(50)).toBeCloseTo(0.25, 9)
-    expect(incidentChance(25)).toBeCloseTo(0.125, 9)
-    expect(incidentChance(100)).toBe(0.5)
-    expect(incidentChance(300)).toBe(0.5)
-    expect(incidentChance(0)).toBe(0)
-    expect(incidentChance(-5)).toBe(0)
+  it('奇遇内容表（用户 2026-12-08 定）：机缘 0.2083（不出卡，运为 0 不可用；每次游历约 5%）、历险 0.7917；只有机缘有专门的引擎入口', () => {
+    const list = EVENT_TABLE.encounter.contents
+    expect(list.map((c) => [c.id, c.name, c.weight])).toEqual([['fortune', '机缘', 0.2083], ['adventure', '历险', 0.7917]])
+    expect(list[0]!.card).toBe(false)
+    expect(list[0]!.available!({ ...g0, luck: 0 })).toBe(false)
+    expect(list[0]!.available!({ ...g0, luck: 1 })).toBe(true)
+    expect(Object.keys(ENCOUNTER_HANDLERS)).toEqual(['fortune'])
   })
 
-  it('运为 50 时每年约 25% 触发；运为 0 时一次也不触发、也不掷骰', () => {
-    const N = 20_000
-    let hit = 0
-    for (let i = 0; i < N; i++) if (rollIncident({ ...g0, luck: 50, rng: (i * 2654435761) >>> 0 }).incident) hit++
-    expect(Math.abs(hit / N - 0.25)).toBeLessThan(0.012)
+  it('机缘不再按概率掷：运大于 0 就一定发生；运为 0 或已坐化不可用，也不掷骰', () => {
+    for (let i = 0; i < 300; i++) expect(rollIncident({ ...g0, luck: 1 + (i % 100), rng: (i * 2654435761) >>> 0 }).incident).not.toBeNull()
     for (let i = 0; i < 200; i++) {
       const r = rollIncident({ ...g0, luck: 0, rng: i + 1 })
       expect(r.incident).toBeNull()
@@ -1469,27 +1678,28 @@ describe('游历中的非交互小事件与运', () => {
     expect(rollIncident({ ...g0, luck: 50, status: 'dead' }).incident).toBeNull()
   })
 
-  it('好事比例约 80%；每种结果的占比接近权重', () => {
+  it('好事约 95%（小挫折 5%）、悟道约 3%（用户 2026-12-08 定）；每种结果的占比接近权重', () => {
     let good = 0
     let n = 0
     const count: Record<string, number> = {}
-    for (let i = 0; i < 40_000 && n < 6000; i++) {
+    for (let i = 0; i < 40_000 && n < 12_000; i++) {
       const r = rollIncident({ ...luckyGame, techniques: [tech], rng: (i * 2654435761) >>> 0 })
       if (!r.incident) continue
       n++
       if (r.incident.kind === 'good') good++
       count[r.incident.result] = (count[r.incident.result] ?? 0) + 1
     }
-    expect(Math.abs(good / n - 0.8)).toBeLessThan(0.025)
+    expect(Math.abs(good / n - 0.95)).toBeLessThan(0.01)
+    expect(Math.abs((count.enlightenment ?? 0) / n - 0.03)).toBeLessThan(0.006)
+    expect(Math.abs(((count.expLoss ?? 0) + (count.delay ?? 0)) / n - 0.05)).toBeLessThan(0.008)
     for (const [k, d] of Object.entries(INCIDENT_RESULTS)) {
-      const want = (d.kind === 'good' ? 0.8 : 0.2) * (d.kind === 'good' ? d.weight : d.weight / 1)
-      expect(Math.abs((count[k] ?? 0) / n - want), k).toBeLessThan(0.025)
+      expect(Math.abs((count[k] ?? 0) / n - d.weight), k).toBeLessThan(0.015)
     }
     expect(count.technique).toBeGreaterThan(0)
   })
 
   it('按收获不同扣不同的运，和数值表一致；最低到 0；没触发运不变', () => {
-    const expected: Record<string, number> = { exp: 3, breakthrough: 4, heal: 2, expLoss: 1, delay: 1, attr: 8 }
+    const expected: Record<string, number> = { exp: 3, breakthrough: 4, heal: 2, expLoss: 1, delay: 1, attr: 8, enlightenment: 15 }
     for (const [result, cost] of Object.entries(expected)) {
       force(result as IncidentResult, () => {
         const r = rollUntil({ ...g0, luck: 50 })
@@ -1563,7 +1773,7 @@ describe('游历中的非交互小事件与运', () => {
       expect(item).toMatchObject({ name: '青竹丹', kind: '丹药', grade: p.grade, category: p.category, effect: p.effect, obtainedYear: g0.time.year })
       expect(done.incident.pendingItem).toBeUndefined()
       expect(done.incident.outcome).toBe('拾得一件「青竹丹」（丹药）')
-      expect(done.incident.events[0]!.text).toBe(`游历拾得：青竹丹（炼体境·丹药）（运 −${r.incident.luckCost}）`)
+      expect(done.incident.events[0]!.text).toBe(`途中拾得：青竹丹（炼体境·丹药）（运 −${r.incident.luckCost}）`)
       expect(() => finishItemIncident(done.game, done.incident, data)).toThrow()
       // 物品 id 不重复
       const second = grantItem(done.game, p, data)
@@ -1578,6 +1788,18 @@ describe('游历中的非交互小事件与运', () => {
       expect(vars.grade).toBe(p.grade === 'lianti' ? '炼体境' : '星辰境')
       expect(vars.category.length).toBeGreaterThan(0)
       expect(vars.effect.length).toBeGreaterThan(0)
+      // 不传 game：出处用通用说法、缓存为（无）；传了 game：出处按品级关联地域，带上缓存里的物品名
+      expect(vars.origin).toBe(ORIGIN_UNKNOWN_TEXT)
+      expect(vars.recent).toBe('（无）')
+      const withRecent = rememberRecent(done.game, { items: ['青竹丹'] })
+      const v2 = incidentItemVars(r.incident, withRecent)
+      expect(v2.origin).toBe(originPromptText(withRecent, p.grade))
+      expect(v2.recent).toBe('已出现过，避免重复——物品：青竹丹')
+      // 叙事变量：所属区域、环境缓存
+      const nv = incidentNarrateVars(r.incident, rememberRecent(withRecent, { scenes: ['河畔｜夕照'] }))
+      expect(nv.region).toContain('属')
+      expect(nv.recent).toBe('已出现过，避免重复——环境：河畔｜夕照')
+      expect(nv.previous).toBe('（无）')
     })
   })
 
@@ -1585,9 +1807,11 @@ describe('游历中的非交互小事件与运', () => {
     let consumable = 0
     let n = 0
     let tech: ReturnType<typeof rollUntil>['incident']['pendingItem'] | undefined
+    // 用星辰境主角：炼体境没有实物和功法（炼体品级只出消耗品），统计比例要避开它
+    const xc: GameState = { ...luckyGame, realm: { realmId: 'xingchen', stage: 0, cultivation: 0 } }
     force('item', () => {
       for (let i = 0; i < 3000; i++) {
-        const r = rollIncident({ ...luckyGame, rng: (i * 2654435761) >>> 0 })
+        const r = rollIncident({ ...xc, rng: (i * 2654435761) >>> 0 })
         if (!r.incident) continue
         n++
         const p = r.incident.pendingItem!
@@ -1604,7 +1828,7 @@ describe('游历中的非交互小事件与运', () => {
     expect(tech!.techniqueEffect).toBeDefined()
     expect(tech!.compatibility).toBeGreaterThanOrEqual(0.2)
     expect(tech!.compatibility).toBeLessThanOrEqual(0.9)
-    const done = grantItem(luckyGame, tech!, { name: '养气诀', kind: '心法', description: '吐纳之法。' })
+    const done = grantItem(xc, tech!, { name: '养气诀', kind: '心法', description: '吐纳之法。' })
     expect(done.item).toMatchObject({ effect: 'technique', techniqueEffect: tech!.techniqueEffect, compatibility: tech!.compatibility })
   })
 
@@ -1704,7 +1928,7 @@ describe('游历中的非交互小事件与运', () => {
       expect(r.incident).toMatchObject({ result: 'delay', outcome: '误入歧路，耽搁了时日', spentYears: 1 })
       expect(r.incident.events[0]!.text).toBe('误入歧路，耽搁 1 年（运 −1）')
       expect(r.game.time.year).toBe(g0.time.year + 1)
-      const old = rollUntil({ ...luckyGame, time: { ...g0.time, year: 83 } }) // 99 岁，寿元 100
+      const old = rollUntil({ ...luckyGame, time: { ...g0.time, year: 133 } }) // 149 岁，寿元 150
       expect(old.game.status).toBe('dead')
       expect(old.incident.events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
     })
@@ -1721,93 +1945,226 @@ describe('游历中的非交互小事件与运', () => {
     })
   })
 
-  it('游历：每年掷一次，不打断游历，一次游历可以有好几个；每个扣 3 点运，耽搁的年数算进游历年数', () => {
-    withWander({ eventChancePerYear: 0 }, () => {
-      withIncidents(0.5, () => {
-        const r = wander({ ...luckyGame, luck: 100, rng: 3 }, local.id)
+  it('游历每年只掷正式事件，不再有独立的机缘：正式事件概率为 0 时，运再高也不会发生机缘、不动运', () => {
+    withWander({ noEventChance: 1, lifespanRatio: 10 / 150 }, () => {
+      for (let i = 0; i < 30; i++) {
+        const r = wander({ ...luckyGame, rng: i * 977 + 3 }, local.id)
         expect(r.event).toBeUndefined()
-        expect(r.incidents.length).toBeGreaterThanOrEqual(2)
-        expect(r.game.luck).toBe(Math.max(0, 100 - r.incidents.reduce((n, i) => n + i.luckCost, 0)))
-        const spent = r.incidents.reduce((n, i) => n + i.spentYears, 0)
-        expect(yearsOf(r.events)).toBe(10 + spent)
-        expect(r.game.time.year).toBe(g0.time.year + 10 + spent)
+        expect(r.game.luck).toBe(100)
+        expect(yearsOf(r.events)).toBe(10)
         expect(r.events[r.events.length - 1]!.text).toBe('游历多年，未遇奇事。')
-      })
+      }
     })
   })
 
-  it('游历遇到交互事件才停：同一年先掷小事件，再掷交互事件', () => {
-    withWander({ eventChancePerYear: 1 }, () => {
-      withIncidents(0.5, () => {
-        let sawBoth = false
-        for (let i = 0; i < 40; i++) {
-          const r = wander({ ...luckyGame, luck: 100, rng: i * 977 + 5 }, local.id)
-          expect(r.event).toBeDefined()
-          expect(yearsOf(r.events)).toBe(1 + (r.incidents[0]?.spentYears ?? 0))
-          if (r.incidents.length > 0) sawBoth = true
+  it('游历掷到奇遇：抽到机缘，结果应用并扣运，不出事件卡；耽搁的年数算进游历年数；遇事即停，不写「未遇奇事」', () => {
+    withWander({ noEventChance: 0 }, () => {
+      for (let i = 0; i < 40; i++) {
+        const r = wander({ ...luckyGame, rng: i * 977 + 3 }, local.id, ENC)
+        const ev = r.event!
+        expect(ev.type).toBe('encounter')
+        if (ev.type !== 'encounter') continue
+        expect(ev).toMatchObject({ path: ['fortune'], avoidable: false, context: 'wander' })
+        const inc = ev.incident!
+        expect(r.game.luck).toBe(Math.max(0, 100 - inc.luckCost)) // 只有这一件，运只扣这一次
+        expect(yearsOf(r.events)).toBe(1 + inc.spentYears)
+        expect(r.game.time.year).toBe(luckyGame.time.year + 1 + inc.spentYears)
+        expect(r.events.some((e) => e.text.includes('未遇奇事'))).toBe(false)
+        expect(currentLocation(r.game)!.region.id).toBe(local.id)
+        // 发生地是这片乡野里的地点，只用于叙事
+        expect(local.cells.some((c) => c.id === inc.placeCellId)).toBe(true)
+      }
+    })
+  })
+
+  it('一次游历仍只有一件事：不强制时每年掷一次正式事件，遇事即停，机缘只发生一次', () => {
+    withWander({ noEventChance: 0 }, () => {
+      let incidents = 0
+      let encounters = 0
+      let others = 0
+      for (let i = 0; i < 400; i++) {
+        const r = wander({ ...luckyGame, rng: i * 977 + 5 }, local.id)
+        expect(r.event).toBeDefined()
+        expect(yearsOf(r.events)).toBe(1 + (r.event!.type === 'encounter' ? r.event!.incident?.spentYears ?? 0 : 0))
+        if (r.event!.type === 'encounter') encounters++
+        else others++
+        if (r.event!.type === 'encounter' && r.event!.incident) {
+          incidents++
+          expect(r.game.luck).toBe(100 - r.event!.incident.luckCost)
+        } else {
+          expect(r.game.luck).toBe(100)
         }
-        expect(sawBoth).toBe(true)
-      })
+      }
+      expect(encounters).toBeGreaterThan(60) // 奇遇 25%（400 次约 100 次）
+      expect(incidents).toBeGreaterThan(8) // 机缘 = 奇遇 0.25 × 0.2083 ≈ 5.2%（400 次约 21 次）
+      expect(incidents).toBeLessThan(40)
+      expect(others).toBeGreaterThan(100)
     })
   })
 
-  it('运为 0 的游历不触发；「前往」赶路不触发小事件（不动运）；同一个状态结果相同', () => {
-    withWander({ eventChancePerYear: 0 }, () => {
-      const r0 = wander({ ...luckyGame, luck: 0 }, local.id)
-      expect(r0.incidents).toEqual([])
-      expect(r0.game.luck).toBe(0)
+  it('运为 0 时机缘不可用：强制机缘按无事处理（继续游历）；不强制时奇遇全是历险，照常遇事', () => {
+    withWander({ noEventChance: 0, lifespanRatio: 10 / 150 }, () => {
+      for (let i = 0; i < 20; i++) {
+        const r = wander({ ...luckyGame, luck: 0, rng: i * 977 + 3 }, local.id, ENC)
+        expect(r.event).toBeUndefined()
+        expect(yearsOf(r.events)).toBe(10)
+        expect(r.game.luck).toBe(0)
+        expect(r.events[r.events.length - 1]!.text).toBe('游历多年，未遇奇事。')
+      }
+      // 不强制：每个模块都有可用内容，第一年就遇事；奇遇全是历险
+      let encounters = 0
+      const types = new Set<string>()
+      for (let i = 0; i < 200; i++) {
+        const r = wander({ ...luckyGame, luck: 0, rng: i * 977 + 3 }, local.id)
+        expect(r.event).toBeDefined()
+        expect(yearsOf(r.events)).toBe(1)
+        types.add(r.event!.type)
+        if (r.event!.type === 'encounter') {
+          encounters++
+          expect(r.event!.path[0]).toBe('adventure')
+          expect(r.event!.incident).toBeUndefined()
+        }
+      }
+      expect(encounters).toBeGreaterThan(25) // 奇遇 25%（200 次约 50 次）
+      expect(types.size).toBeGreaterThanOrEqual(3)
     })
+  })
+
+  it('赶路掷到奇遇也会出机缘：直接结算、不出事件卡，发生地是当前所在的地点；运为 0 时当这次移动无事', () => {
+    const here = currentLocation(luckyGame)!.cell
+    for (let i = 0; i < 20; i++) {
+      const r = rollTravelEvent({ ...luckyGame, rng: i * 977 + 3 }, { alwaysEvent: true, ...ENC })
+      const ev = r.event!
+      expect(ev).toMatchObject({ type: 'encounter', path: ['fortune'], avoidable: false, context: 'travel' })
+      if (ev.type !== 'encounter') continue
+      expect(ev.incident!.place).toMatchObject({ name: here.name, terrain: here.terrain })
+      expect(r.game.luck).toBe(Math.max(0, 100 - ev.incident!.luckCost))
+      const dry = rollTravelEvent({ ...luckyGame, luck: 0, rng: i * 977 + 3 }, { alwaysEvent: true, ...ENC })
+      expect(dry.event).toBeNull()
+      expect(dry.game.luck).toBe(0)
+    }
+    // 不强制时按奇遇的概率（0.25）遇到奇遇
+    let enc = 0
+    let n = 0
+    for (let i = 0; i < 4000; i++) {
+      const r = rollTravelEvent({ ...luckyGame, rng: (i * 2654435761) >>> 0 }, { alwaysEvent: true })
+      if (!r.event) continue
+      n++
+      if (r.event.type === 'encounter') enc++
+    }
+    expect(Math.abs(enc / n - EVENT_TABLE.encounter.chance)).toBeLessThan(0.03)
+  })
+
+  it('「前往」本身不掷事件（rollTravelEvent 才掷）；travelTo 不动运和随机数', () => {
     const moved = travelTo(luckyGame, nearestLeaf(luckyGame).id)
     expect(moved.game.luck).toBe(100)
     expect(moved.game.rng).toBe(luckyGame.rng)
-    withIncidents(0.5, () => {
-      const a = wander({ ...luckyGame, rng: 11 }, local.id)
-      const b = wander({ ...luckyGame, rng: 11 }, local.id)
-      expect(JSON.stringify(a)).toBe(JSON.stringify(b))
-    })
   })
 
-  it('游历中小事件的耽搁导致坐化：立即停止，不再掷事件', () => {
-    force('delay', () => {
-      withWander({ eventChancePerYear: 1 }, () => {
-        withIncidents(0.5, () => {
-          const old: GameState = { ...luckyGame, time: { ...g0.time, year: 82 } } // 98 岁
-          for (let i = 0; i < 60; i++) {
-            const r = wander({ ...old, rng: i * 31 + 1 }, local.id)
-            if (r.game.status !== 'dead') continue
-            expect(r.event).toBeUndefined()
-            expect(r.events.some((e) => e.text.includes('寿元耗尽')) || r.incidents.some((x) => x.events.some((e) => e.text.includes('寿元耗尽')))).toBe(true)
-            return
-          }
-          throw new Error('没有出现坐化')
-        })
-      })
-    })
-  })
-
-  it('发生地：游历时按 rng 在这片乡野的地点里挑，尽量不和这一趟已用过的重复，只用于叙事', () => {
-    withWander({ eventChancePerYear: 0 }, () => {
-      withIncidents(0.5, () => {
-        const ids = new Set(local.cells.map((c) => c.id))
-        const seen = new Set<string>()
-        let multi = 0
-        for (let i = 0; i < 40; i++) {
-          const r = wander({ ...luckyGame, luck: 100, rng: i * 1237 + 11 }, local.id)
-          const places = r.incidents.map((x) => x.placeCellId)
-          for (const inc of r.incidents) {
-            expect(ids.has(inc.placeCellId)).toBe(true)
-            const cell = local.cells.find((c) => c.id === inc.placeCellId)!
-            expect(inc.place).toMatchObject({ name: cell.name, terrain: cell.terrain })
-            seen.add(inc.placeCellId)
-          }
-          // 前 n 件（n = 这片乡野的地点数）互不重复；地点不够了才允许重复
-          const head = places.slice(0, local.cells.length)
-          expect(new Set(head).size).toBe(head.length)
-          if (places.length >= 2) multi++
+  it('奇遇内容表加一项假内容：按权重抽到；不可用的抽不到；表里没有可用内容时奇遇按无事处理（用测试内的临时项，用完还原）', () => {
+    const list = EVENT_TABLE.encounter.contents
+    const backup = [...list]
+    let fakeOn = true
+    // 只留机缘和假内容（权重 1 : 3），假内容出卡、有自己的预兆
+    list.length = 0
+    list.push({ ...backup[0]!, weight: 1 }, { id: 'fake', name: '假内容', weight: 3, omen: '假预兆', available: () => fakeOn })
+    try {
+      const count = { fortune: 0, fake: 0 }
+      for (let i = 0; i < 4000; i++) {
+        const r = rollTravelEvent({ ...luckyGame, luck: 100, rng: (i * 2654435761) >>> 0 }, { alwaysEvent: true, forceType: 'encounter' })
+        const ev = r.event
+        if (!ev || ev.type !== 'encounter') throw new Error('应当有奇遇事件')
+        count[ev.path[0] as 'fortune' | 'fake']++
+        if (ev.path[0] === 'fake') {
+          // 没有专门入口的内容：生成只带路径和预兆的事件，按内容表可避开
+          expect(ev).toMatchObject({ path: ['fake'], avoidable: true, omen: '假预兆', context: 'travel' })
+          expect(ev.incident).toBeUndefined()
+        } else {
+          expect(ev.avoidable).toBe(false)
         }
-        expect(multi).toBeGreaterThan(20) // 常常一趟里有好几件
-        expect(seen.size).toBeGreaterThan(local.cells.length / 2) // 换种子换地点：不是同一个地方
+      }
+      expect(Math.abs(count.fake / 4000 - 0.75)).toBeLessThan(0.03) // 权重 3 : 1
+      expect(Math.abs(count.fortune / 4000 - 0.25)).toBeLessThan(0.03)
+      // 运为 0：机缘不可用，只剩假内容
+      for (let i = 0; i < 50; i++) {
+        const r = rollTravelEvent({ ...luckyGame, luck: 0, rng: i + 1 }, { alwaysEvent: true, forceType: 'encounter' })
+        expect(r.event).toMatchObject({ type: 'encounter', path: ['fake'] })
+      }
+      // 都不可用：按无事处理
+      fakeOn = false
+      const none = rollTravelEvent({ ...luckyGame, luck: 0, rng: 7 }, { alwaysEvent: true, forceType: 'encounter' })
+      expect(none.event).toBeNull()
+      // 权重为 0 的内容抽不到
+      fakeOn = true
+      list[1]!.weight = 0
+      for (let i = 0; i < 100; i++) {
+        const r = rollTravelEvent({ ...luckyGame, luck: 100, rng: i * 31 + 1 }, { alwaysEvent: true, forceType: 'encounter' })
+        expect(r.event).toMatchObject({ type: 'encounter', path: ['fortune'] })
+      }
+      // 游历里：假内容带事件卡，遇事即停
+      list[1]!.weight = 1
+      list.splice(0, 1) // 去掉机缘，只剩假内容
+      withWander({ noEventChance: 0 }, () => {
+        const r = wander({ ...luckyGame, rng: 3 }, local.id, { forceType: 'encounter' })
+        expect(r.event).toMatchObject({ type: 'encounter', path: ['fake'], avoidable: true, context: 'wander' })
+        expect(yearsOf(r.events)).toBe(1)
       })
+    } finally {
+      list.length = 0
+      list.push(...backup)
+    }
+    expect(EVENT_TABLE.encounter.contents.map((c) => c.id)).toEqual(['fortune', 'adventure'])
+  })
+
+  it('悟道：修为 + 当前小境界所需修为 × 0.5（外部经验）、下次突破成功率 +10%，扣运 15', () => {
+    force('enlightenment', () => {
+      const g: GameState = { ...g0, luck: 50, buffs: { ...g0.buffs, breakthroughBonus: 0.02 } }
+      const r = rollUntil(g)
+      const need = requiredCultivation(g.realm)
+      const amount = Math.max(1, Math.round(need * 0.5))
+      expect(r.incident).toMatchObject({ result: 'enlightenment', kind: 'good', outcomeKind: '好事', luckCost: 15, outcome: '豁然悟道，修为大进、心境通透' })
+      expect(r.game.luck).toBe(35)
+      expect(r.game.buffs.breakthroughBonus).toBeCloseTo(0.12, 9)
+      expect(r.incident.events[0]!.text).toBe(`悟道：修为 +${amount.toLocaleString('zh-CN')}，下次突破成功率 +10%（运 −15）`)
+      // 修为走外部经验（和「修为」好事同一套接口，可越过临破）
+      const expected = gainExternalExperience(g, amount, '游历').game
+      expect(r.game.realm).toEqual(expected.realm)
+    })
+  })
+
+  it('游历中机缘的耽搁导致坐化：事件照常返回（带着寿元耗尽的记录），位置不变', () => {
+    force('delay', () => {
+      withWander({ noEventChance: 0 }, () => {
+        const old: GameState = { ...luckyGame, time: { ...g0.time, year: 132 } } // 148 岁
+        for (let i = 0; i < 60; i++) {
+          const r = wander({ ...old, rng: i * 31 + 1 }, local.id, ENC)
+          if (r.game.status !== 'dead') continue
+          const ev = r.event!
+          expect(ev.type).toBe('encounter')
+          if (ev.type !== 'encounter') continue
+          expect(ev.incident!.events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
+          return
+        }
+        throw new Error('没有出现坐化')
+      })
+    })
+  })
+
+  it('发生地：游历时按 rng 在这片乡野的地点里挑，只用于叙事', () => {
+    withWander({ noEventChance: 0 }, () => {
+      const ids = new Set(local.cells.map((c) => c.id))
+      const seen = new Set<string>()
+      for (let i = 0; i < 40; i++) {
+        const r = wander({ ...luckyGame, rng: i * 1237 + 11 }, local.id, ENC)
+        const ev = r.event
+        if (!ev || ev.type !== 'encounter') throw new Error('应当有机缘')
+        const inc = ev.incident!
+        expect(ids.has(inc.placeCellId)).toBe(true)
+        const cell = local.cells.find((c) => c.id === inc.placeCellId)!
+        expect(inc.place).toMatchObject({ name: cell.name, terrain: cell.terrain })
+        seen.add(inc.placeCellId)
+      }
+      expect(seen.size).toBeGreaterThan(Math.min(local.cells.length, 40) / 3) // 换种子换地点：不是同一个地方
     })
   })
 
@@ -1850,20 +2207,17 @@ describe('游历中的非交互小事件与运', () => {
   })
 
   it('游历结束后，主角停在这片乡野里的一个地点，visited 只多出这个终点（发生地不计入）；同一个种子结果相同', () => {
-    withWander({ eventChancePerYear: 0 }, () => {
-      withIncidents(0.5, () => {
-        const r = wander({ ...luckyGame, luck: 100, rng: 3 }, local.id)
-        expect(r.incidents.length).toBeGreaterThanOrEqual(2)
-        const at = currentLocation(r.game)!
-        expect(at.region.id).toBe(local.id)
-        const added = r.game.map!.visited.filter((id) => !luckyGame.map!.visited.includes(id))
-        expect(added.every((id) => id === at.cell.id)).toBe(true)
-        for (const inc of r.incidents) {
-          if (inc.placeCellId !== at.cell.id && inc.placeCellId !== g0.map!.locationCellId) expect(r.game.map!.visited).not.toContain(inc.placeCellId)
-        }
-        const again = wander({ ...luckyGame, luck: 100, rng: 3 }, local.id)
-        expect(JSON.stringify(again)).toBe(JSON.stringify(r))
-      })
+    withWander({ noEventChance: 0 }, () => {
+      const r = wander({ ...luckyGame, rng: 3 }, local.id, ENC)
+      const inc = r.event!.type === 'encounter' ? r.event!.incident! : undefined
+      expect(inc).toBeDefined()
+      const at = currentLocation(r.game)!
+      expect(at.region.id).toBe(local.id)
+      const added = r.game.map!.visited.filter((id) => !luckyGame.map!.visited.includes(id))
+      expect(added.every((id) => id === at.cell.id)).toBe(true)
+      if (inc!.placeCellId !== at.cell.id && inc!.placeCellId !== g0.map!.locationCellId) expect(r.game.map!.visited).not.toContain(inc!.placeCellId)
+      const again = wander({ ...luckyGame, rng: 3 }, local.id, ENC)
+      expect(JSON.stringify(again)).toBe(JSON.stringify(r))
     })
   })
 

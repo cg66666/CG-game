@@ -9,17 +9,18 @@
 // - 境界基础值：100 × 4^(大境界序号 − 1) × 2^(小境界下标 / (小境界数 − 1))。
 //   同一大境界里，从第一个小境界到最后一个翻一倍；每进一个大境界，第一个小境界是上一个大境界第一个小境界的 4 倍，
 //   大境界之间有明显的断层。小境界数为 1 时第二项取 1；道境用 daoSteps。
-// - 属性实物（effect = attrPower）：常驻加成，不需要触发；加成为 basePower(物品品级大境界的第一个小境界) × attrItemRatio（0.0375 = 原来 0.15 × 0.25）。
-//   品级低于主角大境界的失效。属性型功法同理，满层系数 0.075（见 game/techniques.ts 的 TECHNIQUES.attrRatio）。
-// - 机缘：游历中的「属性淬炼」小事件带来的永久战力加成（GameState.powerBonus），来源显示为「机缘」。
-// - 运：不是战力来源，不计入战力；和游历中的非交互小事件挂钩（见 modules/events），每触发一次降低。运的范围和初始值在 LUCK。
+// - 属性实物（effect = attrPower）：常驻加成，不需要触发；加成为 basePower(物品品级的位置：大境界 + 小境界) × attrItemRatio（0.0375 = 原来 0.15 × 0.25）。
+//   小境界（用户 2026-12-08 定，数值草稿）：同一大境界里最高小境界的加成是第一个小境界的 2 倍（gradeBasePower）；缺 stage 的旧物品按第一个小境界。
+//   品级低于主角大境界的失效（只看大境界）。属性型功法同理，满层系数 0.075（见 game/techniques.ts 的 TECHNIQUES.attrRatio），永不失效。
+// - 机缘：奇遇里机缘的「属性淬炼」带来的永久战力加成（GameState.powerBonus），来源显示为「机缘」。
+// - 运：不是战力来源，不计入战力；和奇遇里的机缘挂钩（见 modules/events），每触发一次降低。运的范围和初始值在 LUCK。
 // - 胜率和战力直接挂钩：基础胜率 = 0.5 × r^k，r = 主角战力 / 敌人战力，k = 1（战力相同 50%，战力翻倍正好 100%，可以超过 100%，不封顶）；
 //   只有大境界不同时才有境界压制：d = 主角大境界序号 − 敌人大境界序号；d = 0 没有压制，d < 0 胜率 = 基础胜率 / realmSuppression^|d|，d > 0 胜率 = 1 − (1 − 基础胜率) / realmSuppression^d（基础胜率 ≥ 1 时不变）；
-//   这个「战力对比胜率」≥ 1 时直接写成胜利的故事，不安排抉择；否则再加抉择评级（正向加成在对方大境界更高时也除以 realmSuppression^|d|）和战斗类宝物 / 功法的加成，
+//   这个「战力对比胜率」≥ 1 时直接判胜（抉择照常出现，只影响叙事）；否则再加抉择评级（正向加成在对方大境界更高时也除以 realmSuppression^|d|）和战斗类宝物 / 功法的加成，
 //   最后统一截断到 [minWinChance, 1]（见 modules/combat 的 winChanceWithAnswers）。
 import type { GameState } from '../../game'
 import type { Item } from '../../game/item'
-import { isArtifactExpired } from '../../game/items'
+import { isArtifactExpired, stageFraction } from '../../game/items'
 import { techniquePowerBonus } from '../../game/techniques'
 import { nextRandom } from '../../random'
 import { getRealm, stageCount, type RealmState } from '.'
@@ -60,7 +61,7 @@ export interface AttributeDef {
 /** 统一属性表：以后新增属性只在这里加一项 */
 export const ATTRIBUTES: readonly AttributeDef[] = [
   { id: 'power', name: '战力', inPower: true, desc: '实力的总和，战斗胜率按双方战力的比值算' },
-  { id: 'luck', name: '运', inPower: false, desc: '游历中遇小机缘会消耗' },
+  { id: 'luck', name: '运', inPower: false, desc: '遇机缘（奇遇的一种）会消耗' },
 ]
 
 /** 属性实物 / 属性型功法的效果（常驻提升战力）。原来的 attrAtk / attrDef / attrAgi / attrSpi 已合并成它 */
@@ -81,11 +82,19 @@ export function basePower(position: RealmState): number {
   return floor * 2 ** (position.stage / (n - 1))
 }
 
-/** 一件属性实物加多少战力；不是属性实物或已失效是 0 */
+/**
+ * 物品 / 功法品级位置的基础值 = 大境界第一个小境界的基础值 × 2^stageFraction，即 basePower({ realmId: grade, stage })；
+ * 道境（步数不定）没有小境界，取第一个小境界的值。缺 stage 按 0。
+ */
+export function gradeBasePower(grade: string, stage?: number): number {
+  return realmFloorPower(grade) * 2 ** stageFraction(grade, stage)
+}
+
+/** 一件属性实物加多少战力 = 品级位置（含小境界）的基础值 × attrItemRatio；不是属性实物或已失效（大境界低于主角）是 0 */
 export function itemPowerBonus(item: Item, playerRealmId: string): number {
   if (item.category !== 'artifact' || item.effect !== POWER_EFFECT) return 0
   if (isArtifactExpired(item, playerRealmId)) return 0
-  return realmFloorPower(item.grade) * ATTRIBUTE_NUMBERS.attrItemRatio
+  return gradeBasePower(item.grade, item.stage) * ATTRIBUTE_NUMBERS.attrItemRatio
 }
 
 /** 一项属性的一个来源：境界基础、机缘、属性实物、功法，或者「本身」（运） */
@@ -167,7 +176,7 @@ export function baseWinChance(r: number): number {
  * - d = 0（同一大境界）：没有压制，p = base，只看战力；
  * - d < 0（对方高 |d| 个大境界）：p = base / realmSuppression^|d|；
  * - d > 0（你高 d 个大境界）：对方的胜率同样做除法，base < 1 时 p = 1 − (1 − base) / realmSuppression^d；base ≥ 1 时 p = base，不再改变。
- * p ≥ 1 时这场战斗直接写成胜利的故事，不安排抉择（见 combat 的 planBattle / resolveBattle）。
+ * p ≥ 1 时这场战斗直接判胜，抉择照常出现、只影响叙事（见 combat 的 planBattle / resolveBattle）。
  * 上下限（minWinChance、1）在加上抉择评级和宝物加成之后统一截断（见 combat 的 winChanceWithAnswers）。
  */
 export function winChanceByPower(r: number, realmGap = 0): number {

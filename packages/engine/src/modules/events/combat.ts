@@ -9,6 +9,6 @@ export const combatHandler: EngineEventHandler = (game, ctx) => {
   const { estimate, rng } = estimateBattle(planned.game, planned.plan, planned.game.rng)
   return {
     game: { ...planned.game, rng },
-    event: { type: 'combat', avoidable: ctx.avoidable, context: ctx.context, plan: planned.plan, estimate },
+    event: { type: 'combat', path: ctx.path, avoidable: ctx.avoidable, context: ctx.context, plan: planned.plan, estimate },
   }
 }

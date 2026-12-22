@@ -24,6 +24,9 @@ export function DevPage() {
           <a className="inline-flex min-h-11 items-center text-gold underline" href="#/settings">
             设置
           </a>
+          <a className="inline-flex min-h-11 items-center text-gold underline" href="#/modules">
+            模块链图
+          </a>
         </p>
         <h1 className="m-0 mb-2 font-serif-cn text-2xl tracking-widest">开发页</h1>
         <div role="tablist" className="mb-4 flex overflow-x-auto border-b border-line">

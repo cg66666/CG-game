@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 import { ESCAPE_CHOICE_TEXT } from '@cg-game/engine'
 import { useGameStore, type CombatChoiceUi, type CombatPhase } from '../game/store'
+import { AiLoading } from '../shell/AiLoading'
 
 const WRAP =
   'shrink-0 border-t border-line bg-paper-2 pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-3 pl-[max(1rem,env(safe-area-inset-left))] md:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
 
 const PHASE_TEXT: Record<CombatPhase, string> = {
-  preparing: '遭遇强敌，正在探明对手……',
-  narrating: '战局推演中……',
+  preparing: '遭遇强敌，正在探明对手',
+  narrating: '战局推演中',
   choosing: '',
-  ending: '胜负将分，正在落笔……',
+  ending: '胜负将分，正在落笔',
 }
 
 const GIVE_UP =
@@ -81,9 +82,7 @@ export function CombatPanel() {
           </>
         ) : (
           <div className="flex items-center justify-between gap-3">
-            <p role="status" className="m-0 text-sm tracking-widest text-ink-soft">
-              {PHASE_TEXT[combat.phase]}
-            </p>
+            <AiLoading key={combat.phase} text={PHASE_TEXT[combat.phase]} />
             <button type="button" onClick={() => combat.abort.abort()} className={GIVE_UP}>
               放弃历练
             </button>

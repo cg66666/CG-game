@@ -265,7 +265,16 @@ describe('resolveBattle（按战力）', () => {
     expect(winRate(equalPower, [4])).toBeCloseTo(0.5 / 3 + 0.15 / 3, 1)
   })
 
-  it('战力对比胜率 ≥ 1：不安排抉择、直接胜利、不消耗胜负随机数；< 1 的照常安排抉择', () => {
+  it('每场战斗至少 1 次抉择（用户 2026-12-04 定）：0 次的权重为 0，只有 1 次、2 次', () => {
+    expect(COMBAT.choiceCountWeights).toEqual([0, 0.7, 0.3])
+    const counts = [0, 0, 0]
+    for (let i = 0; i < 1000; i++) counts[planBattle({ ...newGame('c'), rng: (i * 2654435761 + 7) >>> 0 }).plan.choices.length]!++
+    expect(counts[0]).toBe(0)
+    expect(Math.abs(counts[1]! / 1000 - 0.7)).toBeLessThan(0.05)
+    expect(Math.abs(counts[2]! / 1000 - 0.3)).toBeLessThan(0.05)
+  })
+
+  it('战力对比胜率 ≥ 1：也照常安排抉择，但结果必胜、不消耗胜负随机数；< 1 的照常安排抉择', () => {
     // 主角星辰境初期（400），敌人偏移 −1（炼体九境，约 200）：战力比约 2，主角高一个大境界，基础胜率 ≥ 1 时 p = 基础胜率
     const strong: GameState = { ...newGame('autowin'), realm: { realmId: 'xingchen', stage: 0, cultivation: 0 } }
     let auto = 0
@@ -276,16 +285,16 @@ describe('resolveBattle（按战力）', () => {
       if (p >= 1) {
         auto++
         expect(pl.autoWin).toBe(true)
-        expect(pl.choices).toEqual([]) // 不安排任何抉择
-        // resolveBattle 直接判胜利，不掷骰：随机数状态不变；即使传进别的答案也不影响
-        const r = resolveBattle(pl, [], after)
+        expect(pl.choices.length).toBeGreaterThanOrEqual(1) // 也安排抉择
+        // resolveBattle 仍直接判胜利，不掷骰：随机数状态不变；哪怕选的全是败招
+        const r = resolveBattle(pl, pl.choices.map(() => 1), after)
         expect(r.outcome).toBe('win')
         expect(r.game.rng).toBe(after.rng)
         expect(r.game).toBe(after)
       } else {
         normal++
         expect(pl.autoWin).toBeUndefined()
-        expect(pl.choices.length).toBeGreaterThanOrEqual(0)
+        expect(pl.choices.length).toBeGreaterThanOrEqual(1)
       }
     }
     expect(auto).toBeGreaterThan(30)
@@ -423,7 +432,7 @@ describe('schema 与 timeoutAnswer', () => {
   const ok = { prompt: '眼下该怎么办', clue: '它出招前总先抬左爪', options: opts([2, 4, 1, 3]) }
 
   it('enemySchema：能力 1–3 项、字段非空', () => {
-    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'] }
+    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'], scene: '五谷庙殿角', mood: '香灰未冷' }
     expect(enemySchema.safeParse(e).success).toBe(true)
     expect(enemySchema.safeParse({ ...e, abilities: [] }).success).toBe(false)
     expect(enemySchema.safeParse({ ...e, abilities: ['a', 'b', 'c', 'd'] }).success).toBe(false)
@@ -602,10 +611,10 @@ describe('逃跑', () => {
     expect(losses).toBeGreaterThan(50)
   })
 
-  it('直接胜利（autoWin）没有抉择也不会输，所以不会逃跑，不掷骰', () => {
+  it('直接胜利（autoWin）结果必胜，所以不会输也不会自动逃脱，不掷骰', () => {
     for (const luck of [0, 50, 100]) {
       const s = at(luck)
-      const r = resolveBattle(plan({ enemyPower: 50, choices: [], autoWin: true }), [], s)
+      const r = resolveBattle(plan({ enemyPower: 50, choices: [freeChoice], autoWin: true }), [1], s)
       expect(r.outcome).toBe('win')
       expect(r.game).toBe(s)
     }
@@ -682,10 +691,10 @@ describe('applyBattleResult', () => {
 
   it('落败：扣当前小境界 20% 的修为、不掉小境界，并养伤', () => {
     const { game, events } = applyBattleResult(mid(), plan(), 'defeat')
-    // 260 × 0.2 = 52；寿元 100 × 0.02 = 2 年养伤；战斗本身不耗时，只有养伤的 2 年
+    // 260 × 0.2 = 52；寿元 150 × 0.02 = 3 年养伤；战斗本身不耗时，只有养伤的 3 年
     expect(game.realm).toEqual(realmAt('lianti', 2, 148))
-    expect(game.time.year).toBe(2)
-    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 2 年')
+    expect(game.time.year).toBe(3)
+    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 3 年')
     expect(game.status).toBe('alive')
   })
 
@@ -693,36 +702,36 @@ describe('applyBattleResult', () => {
     const g = withRealm(newGame('apply'), realmAt('lianti', 2, 10))
     const { game, events } = applyBattleResult(g, plan(), 'defeat')
     expect(game.realm).toEqual(realmAt('lianti', 2, 0))
-    expect(events[0]!.text).toBe('落败负伤，修为 -10，养伤 2 年')
+    expect(events[0]!.text).toBe('落败负伤，修为 -10，养伤 3 年')
   })
 
   it('养伤把寿元耗尽：坐化，年龄停在寿元', () => {
-    // 98 岁：战斗不耗时，养伤 2 年走到 100 岁，正好寿元耗尽
-    const g: GameState = { ...mid(), time: { year: 82, birthYear: -16 } }
+    // 147 岁：战斗不耗时，养伤 3 年走到 150 岁，正好寿元耗尽
+    const g: GameState = { ...mid(), time: { year: 131, birthYear: -16 } }
     const { game, events } = applyBattleResult(g, plan(), 'defeat')
     expect(game.status).toBe('dead')
     expect(game.deathReason).toBe('寿元耗尽，坐化')
-    expect(ageOf(game.time)).toBe(100)
-    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 2 年')
+    expect(ageOf(game.time)).toBe(150)
+    expect(events[0]!.text).toBe('落败负伤，修为 -52，养伤 3 年')
     expect(events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
   })
 
   it('三种结果都不推进时间：胜利、逃遁都不动时间，落败只推进养伤年数；寿元只剩 1 年也不会因为战斗本身坐化', () => {
     expect(COMBAT.yearsPerBattle).toBe(0)
-    const g: GameState = { ...mid(), time: { year: 83, birthYear: -16 } } // 99 岁，寿元 100
+    const g: GameState = { ...mid(), time: { year: 133, birthYear: -16 } } // 149 岁，寿元 150
     for (const outcome of ['win', 'escape'] as const) {
       const r = applyBattleResult(g, plan(), outcome)
       expect(r.game.time).toEqual(g.time)
       expect(r.game.status).toBe('alive')
     }
     const lost = applyBattleResult({ ...g, time: { year: 70, birthYear: -16 } }, plan(), 'defeat') // 86 岁
-    expect(lost.game.time.year).toBe(70 + injuryYears(g)) // 只有养伤的 2 年
+    expect(lost.game.time.year).toBe(70 + injuryYears(g)) // 只有养伤的 3 年
     expect(lost.game.status).toBe('alive')
     expect(lost.events.some((e) => e.text.includes('战斗') && e.text.includes('年'))).toBe(false)
   })
 
   it('养伤年数：寿元 2%，至少 1 年；寿命无限的境界 1000 年', () => {
-    expect(injuryYears(newGame('a'))).toBe(2)
+    expect(injuryYears(newGame('a'))).toBe(3)
     expect(injuryYears(withRealm(newGame('a'), realmAt('xingchen', 0)))).toBe(6)
     expect(injuryYears(withRealm(newGame('a'), realmAt('shen', 0)))).toBe(1000)
   })
@@ -812,7 +821,7 @@ describe('战利品', () => {
   })
 
   it('enemySchemaFor(true) 缺少 loot 时校验失败；(false) 不要求', () => {
-    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'] }
+    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'], scene: '五谷庙殿角', mood: '香灰未冷' }
     expect(enemySchemaFor(true).safeParse(e).success).toBe(false)
     expect(enemySchemaFor(true).safeParse({ ...e, loot }).success).toBe(true)
     expect(enemySchemaFor(false).safeParse(e).success).toBe(true)
@@ -820,6 +829,18 @@ describe('战利品', () => {
     expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '神' } }).success).toBe(false)
     expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '种类名太长了' } }).success).toBe(false)
     expect(enemySchemaFor(true).safeParse({ ...e, loot: { ...loot, kind: '玉佩' } }).success).toBe(true)
+  })
+
+  it('enemySchemaFor：敌人名、战利品名和去重缓存完全相同时校验不通过；场景和意象必填', () => {
+    const e = { name: '灰烬', title: '山中老魅', appearance: '佝偻', abilities: ['喷火'], scene: '五谷庙殿角', mood: '香灰未冷' }
+    expect(enemySchemaFor(false, { characters: ['灰烬'] }).safeParse(e).success).toBe(false)
+    expect(enemySchemaFor(false, { characters: ['灰烬老魅'] }).safeParse(e).success).toBe(true)
+    expect(enemySchemaFor(true, { items: [loot.name] }).safeParse({ ...e, loot }).success).toBe(false)
+    expect(enemySchemaFor(true, { items: ['别的'] }).safeParse({ ...e, loot }).success).toBe(true)
+    expect(enemySchemaFor(true, { characters: ['别人'] }).safeParse(e).success).toBe(false) // 缺 loot
+    const { scene: _s, ...noScene } = e
+    void _s
+    expect(enemySchemaFor(false).safeParse(noScene).success).toBe(false)
   })
 
   it('新游戏行囊为空', () => {

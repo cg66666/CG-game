@@ -2,6 +2,9 @@ import { defineConfig, loadEnv } from 'vite'
 import type { Plugin, ProxyOptions } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { saveFilesPlugin } from './server/saveFiles'
 
 // 本项目没有安装 @types/node，这里只声明用到的 process.cwd
 declare const process: { cwd(): string }
@@ -56,11 +59,14 @@ function createLlmProxy(env: Record<string, string>): Record<string, ProxyOption
   }
 }
 
+/** 存档目录：仓库根目录的 saves/（本文件在 apps/web/ 下），已在 .gitignore 里忽略 */
+const SAVES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../saves')
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const proxy = createLlmProxy(env)
   return {
-    plugins: [react(), tailwindcss(), ...(proxy ? [] : [llmNotConfiguredPlugin()])],
+    plugins: [react(), tailwindcss(), saveFilesPlugin(SAVES_DIR), ...(proxy ? [] : [llmNotConfiguredPlugin()])],
     // 固定 5391 端口：5173–5175 被作者的其他项目占用，端口被占时直接报错，不自动漂移
     server: { proxy, port: 5391, strictPort: true },
     preview: { proxy, port: 5391, strictPort: true },

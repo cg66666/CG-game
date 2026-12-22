@@ -158,6 +158,7 @@ describe('参悟与挂载', () => {
         kind: '心法',
         description: '至阳至刚',
         grade: 'lianti',
+        stage: 0,
         type: 'passive',
         effect: 'combatWin',
         compatibility: 0.65,
@@ -420,7 +421,8 @@ describe('迁移', () => {
     const { techniques: _drop, ...old } = newGame('old')
     expect(upgradeSavedGame(old).techniques).toEqual([])
     const kept = upgradeSavedGame({ ...old, techniques: [tech()] })
-    expect(kept.techniques).toEqual([tech()])
+    // 缺 stage 的旧功法补 0（用户 2026-12-08 定的小境界），其余原样保留
+    expect(kept.techniques).toEqual([{ ...tech(), stage: 0 }])
     // 坏结构当作没有
     expect(upgradeSavedGame({ ...old, techniques: 'oops' as unknown as Technique[] }).techniques).toEqual([])
   })

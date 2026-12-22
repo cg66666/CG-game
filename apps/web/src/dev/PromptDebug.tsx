@@ -3,6 +3,7 @@ import { extractVars, modules, parsePrompt, renderPrompt, type ParsedPrompt } fr
 import { LlmValidationError, type Usage } from '@cg-game/llm'
 import { checkReady, getLlmClient } from '../llm'
 import { promptFiles } from '../prompts/files'
+import { AiLoading } from '../shell/AiLoading'
 import { btnCls, btnPrimaryCls, inputCls } from '../ui'
 
 type RunState =
@@ -225,6 +226,7 @@ export function PromptDebug() {
               </span>
             </div>
 
+            {running && <AiLoading text={run.text ? '模型正在输出' : '等待模型响应'} className="mb-2" />}
             <div role="status" aria-live="polite">
               {run.status === 'done' && (
                 <p className="mt-0 mb-2 text-sm text-gold">

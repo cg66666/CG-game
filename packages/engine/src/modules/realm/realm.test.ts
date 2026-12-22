@@ -178,9 +178,21 @@ describe('数值规则', () => {
     expect(gainExperience({ realmId: 'shen', stage: 0, cultivation: 0 }, 1000).state.cultivation).toBe(1000)
   })
 
+  it('打坐速度（用户 2026-12-09 定）：一辈子打坐能攒到本境界总修为的比例随寿元递减，炼体约 30% → 苍穹约 5%；速度都是偶数', () => {
+    const ids = ['lianti', 'xingchen', 'riyue', 'tianren', 'rongtian', 'huatian', 'tongtian', 'tatian', 'cangqiong']
+    const ratios = ids.map((id) => {
+      const n = REALM_NUMBERS[id]!
+      return (n.meditationPerYear * n.lifespan!) / n.cultivation.reduce((a, b) => a + b, 0)
+    })
+    expect(ratios[0]).toBeCloseTo(0.3, 1)
+    expect(ratios[ratios.length - 1]).toBeCloseTo(0.05, 2)
+    for (let i = 1; i < ratios.length; i++) expect(ratios[i]!).toBeLessThan(ratios[i - 1]!)
+    for (const id of ids) expect(REALM_NUMBERS[id]!.meditationPerYear % 2).toBe(0)
+  })
+
   it('打坐到临破线停止；临破时打坐不再增加修为', () => {
     const s = { realmId: 'lianti', stage: 0, cultivation: 0 }
-    expect(meditate(s, 1)).toMatchObject({ state: { cultivation: 50 }, gained: 50, phase: 'cultivating' })
+    expect(meditate(s, 1)).toMatchObject({ state: { cultivation: 24 }, gained: 24, phase: 'cultivating' })
     const verge = meditate(s, 100)
     expect(verge.state).toEqual({ realmId: 'lianti', stage: 0, cultivation: 60 })
     expect(verge.phase).toBe('verge')
@@ -291,8 +303,8 @@ describe('突破判定与失败惩罚', () => {
   })
 
   it('寿元耗尽即坐化；寿命无限的境界不会耗尽；道境每步限时一百万年', () => {
-    expect(isLifespanExhausted('lianti', 99)).toBe(false)
-    expect(isLifespanExhausted('lianti', 100)).toBe(true)
+    expect(isLifespanExhausted('lianti', 149)).toBe(false)
+    expect(isLifespanExhausted('lianti', 150)).toBe(true)
     expect(isLifespanExhausted('shen', 1e15)).toBe(false)
     expect(REALM_NUMBERS.dao!.stepTimeLimitYears).toBe(1_000_000)
     expect(isDaoStepTimeUp(999_999)).toBe(false)

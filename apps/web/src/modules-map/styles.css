@@ -1,0 +1,176 @@
+/* 模块链图（#/modules）的「夜空玻璃」界面：工具条、图例、详情面板。只管视觉（底色、描边、阴影、文字色），布局交给 tailwind。 */
+
+.mm-root {
+  /* 夜空玻璃配色：调整整体色调改这里 */
+  --mm-glass: rgba(9, 13, 32, 0.58);
+  --mm-glass-strong: rgba(8, 11, 28, 0.82);
+  --mm-edge: rgba(217, 189, 124, 0.26);
+  --mm-edge-cool: rgba(140, 190, 255, 0.22);
+  --mm-edge-hover: rgba(242, 216, 148, 0.62);
+  --mm-gold: #f2d894;
+  --mm-moon: #e8ecf8;
+  --mm-moon-soft: #97a1bd;
+  --mm-rule: rgba(170, 190, 240, 0.12);
+  background: radial-gradient(ellipse at 50% 35%, #0b1030 0%, #060918 55%, #03050c 100%);
+  color: var(--mm-moon);
+}
+
+.mm-glass {
+  background: linear-gradient(160deg, rgba(22, 30, 66, 0.5), var(--mm-glass) 45%);
+  border: 1px solid var(--mm-edge);
+  box-shadow:
+    0 10px 32px rgba(0, 0, 10, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 0 24px rgba(120, 150, 255, 0.04);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+.mm-panel {
+  background: linear-gradient(170deg, rgba(20, 28, 64, 0.62), var(--mm-glass-strong) 40%);
+  border-color: var(--mm-edge-cool);
+}
+
+.mm-title {
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+  color: var(--mm-moon);
+  text-shadow:
+    0 0 10px rgba(150, 190, 255, 0.45),
+    0 0 22px rgba(120, 150, 255, 0.2);
+}
+
+.mm-soft {
+  color: var(--mm-moon-soft);
+}
+
+.mm-gold {
+  color: var(--mm-gold);
+  text-shadow: 0 0 12px rgba(242, 200, 110, 0.4);
+}
+
+.mm-rule {
+  border-color: var(--mm-rule);
+}
+
+.mm-btn {
+  color: var(--mm-moon);
+  background: var(--mm-glass);
+  border: 1px solid var(--mm-edge);
+  box-shadow: 0 4px 18px rgba(0, 0, 10, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s,
+    color 0.2s,
+    background-color 0.2s;
+  cursor: pointer;
+}
+
+.mm-btn:hover {
+  border-color: var(--mm-edge-hover);
+  color: #fff8e6;
+  box-shadow:
+    0 0 16px rgba(242, 206, 130, 0.28),
+    inset 0 0 12px rgba(242, 206, 130, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.mm-btn:focus-visible {
+  outline: 2px solid rgba(242, 216, 148, 0.75);
+  outline-offset: 2px;
+}
+
+/* 选中态：金色描边 + 金色微光底 + 金色字 */
+.mm-btn[aria-pressed='true'] {
+  color: var(--mm-gold);
+  font-weight: 600;
+  background: linear-gradient(180deg, rgba(217, 189, 124, 0.24), rgba(217, 189, 124, 0.1));
+  border-color: rgba(242, 216, 148, 0.7);
+  box-shadow:
+    0 0 14px rgba(242, 206, 130, 0.3),
+    inset 0 0 10px rgba(242, 206, 130, 0.14);
+}
+
+.mm-btn-ghost {
+  color: var(--mm-moon-soft);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition:
+    color 0.2s,
+    text-shadow 0.2s;
+}
+
+.mm-btn-ghost:hover {
+  color: #fff8e6;
+  text-shadow: 0 0 10px rgba(242, 206, 130, 0.6);
+}
+
+/* 详情面板里的相关模块行 */
+.mm-row {
+  color: var(--mm-moon);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--mm-rule);
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.mm-row:hover {
+  background: linear-gradient(90deg, rgba(140, 190, 255, 0.1), rgba(140, 190, 255, 0));
+}
+
+.mm-chip {
+  border: 1px solid var(--mm-rule);
+  color: var(--mm-moon-soft);
+}
+
+.mm-dot {
+  display: inline-block;
+  border-radius: 9999px;
+}
+
+/* 详情面板滚动条 */
+.mm-panel {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 170, 230, 0.35) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mm-btn,
+  .mm-btn-ghost,
+  .mm-row {
+    transition: none;
+  }
+}
+
+/* 分段按钮（分层 / 自由）：相邻按钮叠一像素边框，选中的那个浮到上面，金色描边完整 */
+.mm-seg > .mm-btn + .mm-btn {
+  margin-left: -1px;
+}
+
+.mm-seg > .mm-btn[aria-pressed='true'] {
+  position: relative;
+  z-index: 1;
+}
+
+/* 右下角镜头按钮：比工具条按钮更紧凑，图标字略亮 */
+.mm-dock-btn {
+  padding: 0;
+  font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', serif;
+  touch-action: none;
+}
+
+.mm-dock-btn:active {
+  border-color: rgba(242, 216, 148, 0.85);
+  box-shadow:
+    0 0 18px rgba(242, 206, 130, 0.38),
+    inset 0 0 14px rgba(242, 206, 130, 0.18);
+}
+
+/* 画面角落的操作提示：很淡，不抢视线 */
+.mm-hint {
+  color: rgba(200, 210, 235, 0.42);
+  text-shadow: 0 0 6px rgba(3, 5, 16, 0.9);
+}

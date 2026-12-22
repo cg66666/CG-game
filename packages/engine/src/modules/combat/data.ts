@@ -25,8 +25,8 @@ export function tierOfOffset(offset: number): Tier {
 export const RATING_LABELS: Record<number, string> = { 4: '上策', 3: '中策', 2: '下策', 1: '败招' }
 
 export const COMBAT = {
-  /** 一场里插入 0 / 1 / 2 次抉择的概率 */
-  choiceCountWeights: [0.3, 0.5, 0.2],
+  /** 一场里插入 0 / 1 / 2 次抉择的概率（用户 2026-12-04 定：每场战斗都要有抉择，0 次的权重为 0，1 次 0.7、2 次 0.3；战力碾压的战斗也照此安排） */
+  choiceCountWeights: [0, 0.7, 0.3],
   /** 每次抉择是限时的概率 */
   timedChance: 0.5,
   /** 限时抉择的秒数 */
@@ -44,7 +44,7 @@ export const COMBAT = {
   ],
   /**
    * 抉择对胜率的修正：胜率 = clamp(战力胜率 + 各次抉择的评级加成之和 + combatWin 加成, minWinChance, maxWinChance)；
-   * 对方高 n 个大境界时，正向的评级加成（上策、中策）也除以 3^n，负向的（下策、败招）不除；战力对比胜率 ≥ 1 时不安排抉择，直接胜利。
+   * 对方高 n 个大境界时，正向的评级加成（上策、中策）也除以 3^n，负向的（下策、败招）不除；战力对比胜率 ≥ 1 时直接判胜（抉择照常出现，只影响叙事和复盘；用户 2026-12-04 定每场都有抉择）。
    * 评级：4 上策、3 中策、2 下策、1 败招。
    */
   ratingBonus: { 4: 0.15, 3: 0.05, 2: -0.1, 1: -0.25 } as Record<number, number>,

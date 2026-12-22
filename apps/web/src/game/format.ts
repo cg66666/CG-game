@@ -6,7 +6,7 @@ export function lifespanText(game: GameState): string {
   return n === null || n === undefined ? '无限' : formatNumber(n)
 }
 
-/** 年龄 / 寿元，如「16 岁 / 寿元 100」「3000 岁 / 寿元无限」 */
+/** 年龄 / 寿元，如「16 岁 / 寿元 150」「3000 岁 / 寿元无限」 */
 export function ageLifespanText(game: GameState): string {
   const age = `${formatNumber(ageOf(game.time))} 岁`
   const life = lifespanText(game)

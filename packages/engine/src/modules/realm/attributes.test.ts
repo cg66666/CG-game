@@ -381,7 +381,7 @@ describe('统一属性表 ATTRIBUTES', () => {
       expect(a.inPower).toBe(a.id !== 'luck')
     }
     expect(ATTRIBUTES.find((a) => a.id === 'power')).toMatchObject({ name: '战力', inPower: true })
-    expect(ATTRIBUTES.find((a) => a.id === 'luck')).toEqual({ id: 'luck', name: '运', inPower: false, desc: '游历中遇小机缘会消耗' })
+    expect(ATTRIBUTES.find((a) => a.id === 'luck')).toEqual({ id: 'luck', name: '运', inPower: false, desc: '遇机缘（奇遇的一种）会消耗' })
   })
 
   it('ATTRIBUTES 里每一项都能在 playerAttributes 的结果里找到（按表的顺序，一一对应）', () => {

@@ -9,7 +9,8 @@ import {
   artifactTriggerChance,
   itemPowerBonus,
   consumableValue,
-  getRealm,
+  formatWallet,
+  gradeLabel,
   isArtifactExpired,
   type ArtifactEffect,
   type Item,
@@ -51,7 +52,7 @@ function ItemCard({ item }: { item: Item }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-serif-cn text-base tracking-widest">{item.name}</span>
         <span className={`${TAG} border-gold text-gold`}>{item.kind}</span>
-        <span className={`${TAG} border-line text-ink-soft`}>{getRealm(item.grade)?.name ?? item.grade}</span>
+        <span className={`${TAG} border-line text-ink-soft`}>{gradeLabel(item.grade, item.category === 'consumable' ? undefined : (item.stage ?? 0))}</span>
       </div>
       <p className="m-0 mt-1 text-xs leading-relaxed text-ink-soft">{item.description}</p>
 
@@ -120,17 +121,32 @@ function Group({ title, items }: { title: string; items: Item[] }) {
   )
 }
 
-/** 行囊：消耗品可以使用；功法要先参悟才能修炼；实物被动生效，按当前所在的模块各自掷骰触发。 */
+/** 钱包：从高到低列出不为 0 的货币（6 种，相邻 1:10000，只能向下拆） */
+function WalletBar() {
+  const wallet = useGameStore((s) => s.game.wallet)
+  return (
+    <section aria-label="钱包" className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-sm border border-line px-3 py-2 text-sm" data-testid="wallet">
+      <span className="text-xs tracking-[0.3em] text-ink-soft">钱包</span>
+      <span className="font-serif-cn tracking-widest text-ink">{formatWallet(wallet ?? [])}</span>
+    </section>
+  )
+}
+
+/** 行囊：顶部是钱包；消耗品可以使用；功法要先参悟才能修炼；实物被动生效，按当前所在的模块各自掷骰触发。 */
 export function InventoryPanel() {
   const inventory = useGameStore((s) => s.game.inventory)
-  if (inventory.length === 0) {
-    return <p className="m-0 py-4 text-center text-sm tracking-widest text-ink-soft">行囊空空</p>
-  }
   return (
     <div className="flex flex-col gap-4">
-      <Group title={CATEGORY_LABELS.consumable} items={inventory.filter((i) => i.category === 'consumable')} />
-      <Group title={CATEGORY_LABELS.artifact} items={inventory.filter((i) => i.category === 'artifact' && i.effect !== 'technique')} />
-      <Group title="功法" items={inventory.filter((i) => i.effect === 'technique')} />
+      <WalletBar />
+      {inventory.length === 0 ? (
+        <p className="m-0 py-4 text-center text-sm tracking-widest text-ink-soft">行囊空空</p>
+      ) : (
+        <>
+          <Group title={CATEGORY_LABELS.consumable} items={inventory.filter((i) => i.category === 'consumable')} />
+          <Group title={CATEGORY_LABELS.artifact} items={inventory.filter((i) => i.category === 'artifact' && i.effect !== 'technique')} />
+          <Group title="功法" items={inventory.filter((i) => i.effect === 'technique')} />
+        </>
+      )}
     </div>
   )
 }

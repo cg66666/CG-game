@@ -13,6 +13,9 @@
 // - 打坐卡每个小境界：修为达到当前小境界需求的 VERGE_RATIO（默认 60%）就进入「临破」状态，
 //   临破时打坐不再增加修为，剩下的经验只能从外部取得（战斗、奇遇等）。所以只靠打坐，大小境界都突破不了。
 //   另外每个有寿元上限的境界，「打坐速度 × 寿元」都小于该境界所需的总修为，单测会检查这两条。
+// - 打坐速度（用户 2026-12-09 定，数值草稿）：「一辈子都在打坐能攒到本境界总修为的比例」随寿元递减，
+//   按 log10(寿元) 线性从炼体 30% 降到苍穹 5%（炼体寿元 2026-12-10 改为 150 后按 30% 重算为每年 24；星辰 26.8%、日月 23.2%、天人 21.2%、融天 18.5%、化天 15.3%、通天 11.8%、踏天 8.5%），
+//   速度 = 比例 × 本境界总修为 ÷ 寿元，取最接近的偶数（使游历保底经验 = 速度 × 0.5 为整数）。原来各境界都约 50%。游历的保底经验是打坐速度 × TRAVEL_EVENTS.meditationRatio（0.5），跟着一起降。
 // - 轮回境及以上无法靠打坐增加修为（打坐速度为 0），经验全部来自外部。
 // - 外部经验补满后，大境界内的小境界自动晋升（多出的经验带到下一个小境界）；
 //   最后一个小境界补满后为「待突破」，经验不再累积，等待按成功率突破大境界。
@@ -42,23 +45,23 @@ export interface RealmNumbers {
 
 export const REALM_NUMBERS: Record<string, RealmNumbers> = {
   lianti: {
-    lifespan: 100,
+    lifespan: 150, // 用户 2026-12-10 由 100 改为 150
     cultivation: [100, 160, 260, 420, 670, 1070, 1720, 2750, 4400],
-    meditationPerYear: 50,
+    meditationPerYear: 24,
     failDrop: 1,
     breakthroughRate: 0.3,
     maxRate: 0.8,
   },
-  xingchen: { lifespan: 300, cultivation: [6_000, 7_500, 9_500, 12_000, 15_000], meditationPerYear: 80, failDrop: 1, breakthroughRate: 0.2, maxRate: 0.7 },
-  riyue: { lifespan: 1_000, cultivation: [150_000, 250_000], meditationPerYear: 200, failDrop: 1, breakthroughRate: 0.12, maxRate: 0.6 },
+  xingchen: { lifespan: 300, cultivation: [6_000, 7_500, 9_500, 12_000, 15_000], meditationPerYear: 44, failDrop: 1, breakthroughRate: 0.2, maxRate: 0.7 },
+  riyue: { lifespan: 1_000, cultivation: [150_000, 250_000], meditationPerYear: 92, failDrop: 1, breakthroughRate: 0.12, maxRate: 0.6 },
   // 天人境是分水岭：突破到融天境最难，丹药能补的也有限
-  tianren: { lifespan: 2_000, cultivation: [180_000, 230_000, 290_000, 360_000, 450_000], meditationPerYear: 350, failDrop: 2, breakthroughRate: 0.03, maxRate: 0.4 },
-  rongtian: { lifespan: 5_000, cultivation: [600_000, 750_000, 950_000, 1_200_000, 1_500_000], meditationPerYear: 500, failDrop: 2, breakthroughRate: 0.08, maxRate: 0.5 },
-  huatian: { lifespan: 15_000, cultivation: [2_400_000, 3_000_000, 3_800_000, 4_800_000, 6_000_000], meditationPerYear: 650, failDrop: 2, breakthroughRate: 0.06, maxRate: 0.45 },
+  tianren: { lifespan: 2_000, cultivation: [180_000, 230_000, 290_000, 360_000, 450_000], meditationPerYear: 160, failDrop: 2, breakthroughRate: 0.03, maxRate: 0.4 },
+  rongtian: { lifespan: 5_000, cultivation: [600_000, 750_000, 950_000, 1_200_000, 1_500_000], meditationPerYear: 186, failDrop: 2, breakthroughRate: 0.08, maxRate: 0.5 },
+  huatian: { lifespan: 15_000, cultivation: [2_400_000, 3_000_000, 3_800_000, 4_800_000, 6_000_000], meditationPerYear: 204, failDrop: 2, breakthroughRate: 0.06, maxRate: 0.45 },
   // 通天境突破到踏天境要渡雷劫
-  tongtian: { lifespan: 50_000, cultivation: [9_600_000, 12_000_000, 15_000_000, 19_000_000, 24_000_000], meditationPerYear: 800, failDrop: 3, breakthroughRate: 0.03, maxRate: 0.3 },
-  tatian: { lifespan: 150_000, cultivation: [36_000_000, 45_000_000, 57_000_000, 72_000_000, 90_000_000], meditationPerYear: 1_000, failDrop: 3, breakthroughRate: 0.04, maxRate: 0.35 },
-  cangqiong: { lifespan: 500_000, cultivation: [140_000_000, 180_000_000, 230_000_000, 290_000_000, 360_000_000], meditationPerYear: 1_200, failDrop: 3, breakthroughRate: 0.03, maxRate: 0.3 },
+  tongtian: { lifespan: 50_000, cultivation: [9_600_000, 12_000_000, 15_000_000, 19_000_000, 24_000_000], meditationPerYear: 188, failDrop: 3, breakthroughRate: 0.03, maxRate: 0.3 },
+  tatian: { lifespan: 150_000, cultivation: [36_000_000, 45_000_000, 57_000_000, 72_000_000, 90_000_000], meditationPerYear: 170, failDrop: 3, breakthroughRate: 0.04, maxRate: 0.35 },
+  cangqiong: { lifespan: 500_000, cultivation: [140_000_000, 180_000_000, 230_000_000, 290_000_000, 360_000_000], meditationPerYear: 120, failDrop: 3, breakthroughRate: 0.03, maxRate: 0.3 },
   lunhui: { lifespan: 2_000_000, cultivation: [600_000_000, 750_000_000, 950_000_000, 1_200_000_000, 1_500_000_000], meditationPerYear: 0, failDrop: 4, breakthroughRate: 0.02, maxRate: 0.25 },
   jiashen: { lifespan: 5_000_000, cultivation: [2_400_000_000, 3_000_000_000, 3_800_000_000, 4_800_000_000, 6_000_000_000], meditationPerYear: 0, failDrop: 4, breakthroughRate: 0.01, maxRate: 0.2 },
   shen: { lifespan: null, cultivation: [12_000_000_000, 15_000_000_000, 19_000_000_000, 24_000_000_000, 30_000_000_000], meditationPerYear: 0, failDrop: 4, breakthroughRate: 0.008, maxRate: 0.15 },

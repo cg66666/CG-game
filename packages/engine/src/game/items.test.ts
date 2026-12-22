@@ -186,17 +186,18 @@ describe('打坐中的实物', () => {
     throw new Error('没找到合适的种子')
   }
 
-  it('触发后速度提高：炼体一境 60 的临破线，1 年就到（75/年），事件里有实物发动', () => {
-    const { game, events } = meditateYears(find(true), 10)
-    expect(game.realm.cultivation).toBe(60)
+  it('触发后速度提高：1 年 +36（24 × 1.5），事件里有实物发动', () => {
+    const { game, events } = meditateYears(find(true), 1)
+    expect(game.realm.cultivation).toBe(36)
     expect(game.time.year).toBe(1)
     expect(events.map((e) => e.text)).toContain('测试物发动：修为精进更快')
   })
 
-  it('没触发时照旧：2 年到临破线', () => {
+  it('没触发时照旧：1 年 +24；打坐 10 年时 3 年到临破线', () => {
+    expect(meditateYears(find(false), 1).game.realm.cultivation).toBe(24)
     const { game, events } = meditateYears(find(false), 10)
     expect(game.realm.cultivation).toBe(60)
-    expect(game.time.year).toBe(2)
+    expect(game.time.year).toBe(3)
     expect(events.every((e) => !e.text.includes('发动'))).toBe(true)
   })
 
@@ -221,7 +222,7 @@ describe('打坐中的实物', () => {
 
   it('其他模块的实物不影响打坐', () => {
     const g = withItems([artifact({ effect: 'combatWin' })], newGame('o'))
-    expect(meditateYears(g, 10).game.time.year).toBe(2)
+    expect(meditateYears(g, 10).game.time.year).toBe(3)
   })
 })
 
@@ -249,9 +250,39 @@ describe('旧存档升级', () => {
   })
 
   it('已是新结构的物品和 buffs 原样保留', () => {
-    const it2 = item({ id: 'n', effect: 'heal', grade: 'riyue' })
+    // 已带价格随机数（2026-12-10 起所有物品都带）的原样保留；缺的迁移时按 id 哈希补上，其余字段不变
+    const it2 = item({ id: 'n', effect: 'heal', grade: 'riyue', priceRoll: [0.25, 0.75] })
     const u = upgradeSavedGame({ ...v1, inventory: [it2], buffs: { breakthroughBonus: 0.1, healCharges: 2 } })
     expect(u.inventory[0]).toEqual(it2)
+    const { priceRoll: _p, ...bare } = it2
+    expect(upgradeSavedGame({ ...v1, inventory: [bare] }).inventory[0]).toEqual({ ...bare, priceRoll: expect.any(Array) })
     expect(u.buffs).toEqual({ breakthroughBonus: 0.1, healCharges: 2 })
+  })
+})
+
+describe('炼体境没有实物和功法', () => {
+  it('炼体品级只掷出消耗品，星辰品级仍会出实物', async () => {
+    const { rollLootTraits } = await import('./loot')
+    const seen = { lianti: new Set<string>(), xingchen: new Set<string>() }
+    for (let seed = 1; seed <= 400; seed++) {
+      seen.lianti.add(rollLootTraits(seed * 7919, 'lianti')[0].category)
+      seen.xingchen.add(rollLootTraits(seed * 7919, 'xingchen')[0].category)
+    }
+    expect([...seen.lianti]).toEqual(['consumable'])
+    expect(seen.xingchen.has('artifact')).toBe(true)
+  })
+})
+
+describe('苍穹境以上没有功法', () => {
+  it('轮回品级的实物不会掷出功法，苍穹品级仍会', async () => {
+    const { rollLootTraits } = await import('./loot')
+    const effects = { lunhui: new Set<string>(), cangqiong: new Set<string>() }
+    for (let seed = 1; seed <= 2000; seed++) {
+      effects.lunhui.add(rollLootTraits(seed * 104729, 'lunhui')[0].effect)
+      effects.cangqiong.add(rollLootTraits(seed * 104729, 'cangqiong')[0].effect)
+    }
+    expect(effects.lunhui.has('technique')).toBe(false)
+    expect(effects.lunhui.has('combatWin')).toBe(true)
+    expect(effects.cangqiong.has('technique')).toBe(true)
   })
 })

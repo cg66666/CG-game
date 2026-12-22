@@ -1,3 +1,4 @@
+import { useDevEnabled } from '../devmode/useDevSettings'
 import { panels, type PanelDef } from '../panels'
 
 const SLOT_LABEL = { left: '左侧面板位', right: '右侧面板位' } as const
@@ -26,7 +27,8 @@ export function PanelView({ panel }: { panel: PanelDef }) {
 }
 
 export function PanelSlot({ slot }: { slot: PanelDef['slot'] }) {
-  const list = panels.filter((p) => p.slot === slot)
+  const devEnabled = useDevEnabled()
+  const list = panels.filter((p) => p.slot === slot && (!p.devOnly || devEnabled))
   if (list.length === 0) return <EmptySlot slot={slot} />
   return (
     <>

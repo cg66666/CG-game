@@ -1,0 +1,420 @@
+// 交易流程（第一期：游历「交易」事件里的路遇行商）。
+// 掷来人与货物（引擎 createEncounter）→ AI 写文字（失败退回离线词池）→ 玩家买、卖、讨价、抢夺或绕开 → 离开后这次游历结束。
+// 数值全由引擎算，这里只管调用 AI、更新界面状态和往叙事里追加条目。交易不耗时（抢夺、黑吃黑的战斗按战斗规则结算）。
+import {
+  TRADE,
+  HAGGLE_RATING_LABELS,
+  ambushOnBuy,
+  applyEncounterText,
+  buyGood,
+  canRob,
+  checkBuy,
+  checkSell,
+  createEncounter,
+  encounterOpponent,
+  encounterPromptVars,
+  encounterTextSchemaFor,
+  haggleBlockReason,
+  haggleChoiceSchemaFor,
+  hagglePromptVars,
+  locationTerrainText,
+  offlineHaggleChoice,
+  rememberEncounter,
+  parsePrompt,
+  pendingOf,
+  planBattle,
+  renderPrompt,
+  resolveHaggle,
+  sellItem,
+  settleBanditWin,
+  settleRobWin,
+  settleTradeLoss,
+  type BattleOutcome,
+  type GameState,
+  type HaggleChoice,
+  type PendingItem,
+  type TradeEncounter,
+  type TradeSide,
+  type TradeWho,
+} from '@cg-game/engine'
+import type { ChatMessage, ModelTier } from '@cg-game/llm'
+import { startBattle } from '../combat/flow'
+import { activeDev } from '../devmode/settings'
+import { useGameStore, type TradeButton, type TradeUi, type TradeView } from '../game/store'
+import { checkReady, getLlmClient } from '../llm'
+import { promptFiles } from '../prompts/files'
+
+const store = () => useGameStore.getState()
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+let seq = 0
+
+// ---- 提示词与 AI 调用 ----
+
+interface LoadedPrompt {
+  tier: ModelTier
+  temperature: number | undefined
+  body: string
+}
+
+function loadTradePrompt(name: 'encounter.md' | 'haggle.md'): LoadedPrompt {
+  const file = promptFiles.find((f) => f.moduleDir === 'trade' && f.name === name)
+  if (!file) throw new Error(`找不到交易提示词 ${name}`)
+  const { meta, body } = parsePrompt(file.source)
+  return { tier: meta.model ?? 'fast', temperature: meta.temperature, body }
+}
+
+function render(p: LoadedPrompt, vars: Record<string, string>): ChatMessage[] {
+  const { text, missing } = renderPrompt(p.body, vars)
+  if (missing.length > 0) throw new Error(`提示词变量未填：${missing.join('、')}`)
+  return [{ role: 'user', content: text }]
+}
+
+/** 调 AI 生成结构化输出，超过 TRADE.generateTimeoutMs（约 25 秒）就放弃 */
+async function generate<T>(name: 'encounter.md' | 'haggle.md', label: string, vars: Record<string, string>, schema: Parameters<ReturnType<typeof getLlmClient>['generateObject']>[0]['schema']): Promise<T> {
+  const p = loadTradePrompt(name)
+  const notReady = checkReady(p.tier)
+  if (notReady) throw new Error(notReady)
+  const messages = render(p, vars)
+  const ctrl = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctrl.abort()
+      reject(new Error(`超时（${Math.round(TRADE.generateTimeoutMs / 1000)} 秒）`))
+    }, TRADE.generateTimeoutMs)
+  })
+  try {
+    const r = await Promise.race([getLlmClient().generateObject({ tier: p.tier, temperature: p.temperature, label, messages, schema, signal: ctrl.signal }), timeout])
+    return r.object as T
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 遭遇文字：AI 写成就替换离线文字，失败返回原遭遇和原因 */
+async function writeEncounter(game: GameState, enc: TradeEncounter): Promise<{ encounter: TradeEncounter; reason?: string }> {
+  try {
+    const avoid = { characters: game.recent?.characters, items: game.recent?.items }
+    const v = await generate<Parameters<typeof applyEncounterText>[1]>('encounter.md', 'trade:encounter', encounterPromptVars(game, enc), encounterTextSchemaFor(enc, avoid))
+    return { encounter: applyEncounterText(enc, v) }
+  } catch (e) {
+    return { encounter: enc, reason: errorMessage(e) }
+  }
+}
+
+/** 讨价抉择：AI 写，失败退回离线脚本 */
+async function writeHaggle(game: GameState, enc: TradeEncounter, side: TradeSide, item: { name: string; pending: PendingItem }): Promise<{ choice: HaggleChoice; source: 'ai' | 'offline' }> {
+  try {
+    const choice = await generate<HaggleChoice>('haggle.md', 'trade:haggle', hagglePromptVars(game, enc, side, item), haggleChoiceSchemaFor(enc))
+    return { choice, source: 'ai' }
+  } catch {
+    return { choice: offlineHaggleChoice(enc, side, item.name), source: 'offline' }
+  }
+}
+
+// ---- 界面状态 ----
+
+const current = (): TradeUi | null => store().trade
+const isCurrent = (id: string) => store().trade?.id === id
+
+function patch(p: Partial<Omit<TradeUi, 'id'>>): void {
+  const t = current()
+  if (t) store().patchTrade(t.id, p)
+}
+
+function setView(view: TradeView): void {
+  patch({ view, busy: null })
+}
+
+function setEncounter(encounter: TradeEncounter): void {
+  patch({ encounter })
+}
+
+/** 等这场交易结束（离开、开新游戏都会清掉 trade） */
+function waitTradeEnd(id: string): Promise<void> {
+  return new Promise((resolve) => {
+    if (!isCurrent(id)) return resolve()
+    const unsub = useGameStore.subscribe((s) => {
+      if (s.trade?.id !== id) {
+        unsub()
+        resolve()
+      }
+    })
+  })
+}
+
+/** 结束这场交易：可以再写一句叙事 */
+function endTrade(narration?: string): void {
+  if (narration) store().appendEntry('narration', narration)
+  store().setTrade(null)
+}
+
+/** 对话框：显示几句话和按钮（结局、斩杀或放走） */
+function showDialog(title: string, lines: string[], buttons: TradeButton[]): void {
+  setView({ kind: 'dialog', title, lines, buttons })
+}
+
+const continueButton = (narration?: string): TradeButton => ({ label: '继续赶路', primary: true, onClick: () => endTrade(narration) })
+
+// ---- 入口 ----
+
+/**
+ * 游历「交易」事件的入口（events/trade.ts 调用）：玩家选了「前去一探」后开始，交易结束（离开、抢夺或黑吃黑了结）才返回。
+ * who 是事件里抽好的来人（交易内容表，开发模式的「交易：来人」已在掷事件时映射成强制内容）；开发模式下读 activeDev() 的 tradeHaggle 强制能否讨价。
+ * 交易期间 store.trade 不为空，canTravelNow 和境界面板据此挡住游历、前往、打坐和突破。
+ */
+export async function runTradeEncounter(who: TradeWho = 'normal'): Promise<void> {
+  const st = store()
+  if (st.trade || st.combat || st.game.status === 'dead') return
+  const dev = activeDev()
+  const created = createEncounter(st.game, { who, haggle: dev?.tradeHaggle ? dev.tradeHaggle === 'yes' : null })
+  st.setGame(created.game)
+  const id = `trade-${Date.now().toString(36)}-${++seq}`
+  st.setTrade({ id, encounter: null, view: { kind: 'shop' }, busy: '行商近前，正在生成……' })
+  const ended = waitTradeEnd(id)
+
+  const written = await writeEncounter(created.game, created.encounter)
+  if (isCurrent(id)) {
+    const enc = written.encounter
+    // 这场遭遇的环境、来人称呼、货物名写进去重缓存（AI 失败时离线词池的名字也记）
+    store().setGame(rememberEncounter(store().game, enc))
+    store().patchTrade(id, { encounter: enc, busy: null, ...(written.reason ? { offlineReason: written.reason } : {}) })
+    const t = enc.text
+    store().appendEntry('narration', `路旁遇见${enc.who === 'mystic' ? '一位神秘商人' : '一位行商'}——${t.nick}。${t.look}${t.look ? '\n' : ''}${t.open}`)
+  }
+  await ended
+}
+
+// ---- 买卖 ----
+
+/** 买下一件货；劫匪假扮的在掏钱时动手（黑吃黑） */
+export function tradeBuy(goodId: string): void {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'shop') return
+  const game = store().game
+  const check = checkBuy(game, enc, goodId)
+  if (!check.ok) {
+    store().appendEntry('system', check.reason)
+    return
+  }
+  if (ambushOnBuy(enc)) {
+    void banditStrike(t.id, enc, goodId)
+    return
+  }
+  try {
+    const r = buyGood(game, enc, goodId)
+    store().commitResult({ game: r.game, events: r.events })
+    setEncounter(r.encounter)
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+  }
+}
+
+/** 把行囊里的一件物品卖给对方 */
+export function tradeSell(itemId: string): void {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'shop') return
+  const game = store().game
+  const check = checkSell(game, enc, itemId)
+  if (!check.ok) {
+    store().appendEntry('system', check.reason)
+    return
+  }
+  try {
+    const r = sellItem(game, enc, itemId)
+    store().commitResult({ game: r.game, events: r.events })
+    setEncounter(r.encounter)
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+  }
+}
+
+// ---- 讨价 ----
+
+/** 随机打乱选项顺序（只影响界面，不动游戏随机数） */
+function shuffledOrder(n: number): number[] {
+  const order = Array.from({ length: n }, (_, i) => i)
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[order[i], order[j]] = [order[j]!, order[i]!]
+  }
+  return order
+}
+
+/** 开始讨价：调一次 AI 写场景、线索和选项（失败用离线脚本） */
+export async function tradeHaggle(side: TradeSide, targetId: string): Promise<void> {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'shop') return
+  const reason = haggleBlockReason(enc, side, targetId)
+  if (reason) {
+    store().appendEntry('system', reason)
+    return
+  }
+  const game = store().game
+  let item: { name: string; pending: PendingItem } | undefined
+  if (side === 'buy') {
+    const good = enc.goods.find((g) => g.id === targetId)
+    if (good) item = { name: good.data.name, pending: good.item }
+  } else {
+    const it = game.inventory.find((i) => i.id === targetId)
+    if (it) item = { name: it.name, pending: pendingOf(it) }
+  }
+  if (!item) return
+  const id = t.id
+  store().patchTrade(id, { view: { kind: 'haggle', side, targetId, itemName: item.name, choice: null, order: [], source: 'offline' }, busy: '正在生成……' })
+  const r = await writeHaggle(game, enc, side, item)
+  if (!isCurrent(id)) return
+  store().patchTrade(id, {
+    view: { kind: 'haggle', side, targetId, itemName: item.name, choice: r.choice, order: shuffledOrder(r.choice.options.length), source: r.source },
+    busy: null,
+  })
+}
+
+/** 选了界面上第 index 个开口方式：按暗藏的评级结算 */
+export function tradePickHaggle(index: number): void {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'haggle' || !t.view.choice) return
+  const view = t.view
+  const choice = view.choice!
+  const option = choice.options[view.order[index] ?? -1]
+  if (!option) return
+  try {
+    const r = resolveHaggle(store().game, enc, view.side, view.targetId, option.rating)
+    store().setGame(r.game)
+    store().patchTrade(t.id, { encounter: r.encounter, view: { kind: 'shop' }, busy: null })
+    store().appendEntry('action', `讨价：${option.text}`)
+    store().appendEntry('narration', choice.reactions[r.reaction])
+    store().appendEntry('system', `讨价（${view.side === 'buy' ? '买入' : '卖出'}）${view.itemName}：${HAGGLE_RATING_LABELS[option.rating] ?? ''}，${r.summary}`)
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+    setView({ kind: 'shop' })
+  }
+}
+
+/** 算了，先不讨价（不算讨过） */
+export function tradeCancelHaggle(): void {
+  const t = current()
+  if (!t || t.busy || t.view.kind !== 'haggle') return
+  setView({ kind: 'shop' })
+}
+
+// ---- 抢夺与黑吃黑 ----
+
+/** 和行商打一场：用已知对手开战，返回结果；没打起来返回 null */
+async function fight(id: string, enc: TradeEncounter, exposed: boolean): Promise<BattleOutcome | null> {
+  const opp = encounterOpponent(enc, exposed)
+  let planned: ReturnType<typeof planBattle>
+  try {
+    planned = planBattle(store().game, { terrain: locationTerrainText(store().game), offset: opp.offset, noLoot: true })
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+    return null
+  }
+  store().setGame(planned.game)
+  store().patchTrade(id, { busy: '交手中……' })
+  return startBattle({ plan: planned.plan, opponent: opp })
+}
+
+/** 打完之后坐化了：交易直接结束 */
+function deadAfterFight(): boolean {
+  if (store().game.status !== 'dead') return false
+  store().setTrade(null)
+  return true
+}
+
+/** 抢夺：只对普通行商和劫匪假扮的行商 */
+export async function tradeRob(): Promise<void> {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'shop' || !canRob(enc)) return
+  const id = t.id
+  const L = enc.text.lines
+  store().appendEntry('action', '抢夺')
+  store().appendEntry('narration', L.before)
+  const outcome = await fight(id, enc, false)
+  if (!isCurrent(id)) return
+  if (outcome === null) return endTrade('这场争斗没能打起来，你与对方各自散去。')
+  if (deadAfterFight()) return
+
+  if (outcome === 'win') {
+    const r = settleRobWin(store().game, enc)
+    store().setGame(r.game)
+    const winText = enc.who === 'bandit' ? `${L.win}${L.exposed}` : L.win
+    store().appendEntry('narration', winText)
+    for (const e of r.events) store().appendEntry('system', e.text)
+    store().patchTrade(id, { encounter: r.encounter })
+    showDialog('得胜', [winText, r.events[0]?.text ?? '', L.beg, '要怎么处置？'], [
+      { label: '斩杀', primary: true, onClick: () => decide('kill') },
+      { label: '放走', onClick: () => decide('spare') },
+    ])
+    return
+  }
+  if (outcome === 'defeat') {
+    const r = settleTradeLoss(store().game)
+    store().setGame(r.game)
+    store().appendEntry('narration', L.lose)
+    for (const e of r.events) store().appendEntry('system', e.text)
+    showDialog('落败', [L.lose, r.events[0]?.text ?? ''], [continueButton()])
+    return
+  }
+  store().appendEntry('narration', L.escape)
+  store().appendEntry('system', '结算：一无所得')
+  showDialog('逃脱', [L.escape, '结算：一无所得'], [continueButton()])
+}
+
+/** 抢夺得胜后：斩杀或放走（人脉模块未接入，放走只写进叙事） */
+function decide(how: 'kill' | 'spare'): void {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc) return
+  store().appendEntry('action', how === 'kill' ? '斩杀' : '放走')
+  endTrade(how === 'kill' ? enc.text.lines.kill : enc.text.lines.spare)
+}
+
+/** 黑吃黑：玩家掏钱时劫匪动手，不可避免进入战斗 */
+async function banditStrike(id: string, enc: TradeEncounter, goodId: string): Promise<void> {
+  const L = enc.text.lines
+  const name = enc.goods.find((g) => g.id === goodId)?.data.name ?? '货物'
+  store().appendEntry('action', `买下${name}`)
+  store().appendEntry('narration', L.strike)
+  const outcome = await fight(id, enc, true)
+  if (!isCurrent(id)) return
+  if (outcome === null) return endTrade('混乱之中，你与对方各自脱身，这笔买卖作罢。')
+  if (deadAfterFight()) return
+
+  if (outcome === 'win') {
+    const r = settleBanditWin(store().game, enc)
+    store().setGame(r.game)
+    store().appendEntry('narration', L.banditWin)
+    for (const e of r.events) store().appendEntry('system', e.text)
+    showDialog('得胜', [L.banditWin, r.events[0]?.text ?? ''], [continueButton()])
+    return
+  }
+  if (outcome === 'defeat') {
+    const r = settleTradeLoss(store().game)
+    store().setGame(r.game)
+    store().appendEntry('narration', L.banditLose)
+    for (const e of r.events) store().appendEntry('system', e.text)
+    showDialog('落败', [L.banditLose, r.events[0]?.text ?? ''], [continueButton()])
+    return
+  }
+  store().appendEntry('narration', L.banditEscape)
+  store().appendEntry('system', '结算：保住钱财，买卖作罢')
+  showDialog('逃脱', [L.banditEscape, '结算：保住钱财，买卖作罢'], [continueButton()])
+}
+
+// ---- 离开 ----
+
+/** 绕开（还没做买卖时）或离开：这次游历就此结束 */
+export function tradeLeave(how: 'avoid' | 'leave'): void {
+  const t = current()
+  if (!t || t.busy) return
+  const nick = t.encounter?.text.nick ?? '对方'
+  store().appendEntry('action', how === 'avoid' ? '绕开' : '离开')
+  endTrade(how === 'avoid' ? `你没有理会${nick}，径直走过。` : `你别过${nick}，继续上路。`)
+}

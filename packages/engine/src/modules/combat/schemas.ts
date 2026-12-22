@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { itemSchema } from '../../game/item'
+import { isRecentName, recentClashMessage, type RecentAvoid } from '../../game/recent'
 
 /** 敌人：战斗开始时由 AI 即时生成（提示词 enemy.md 的 output） */
 export const enemySchema = z.object({
@@ -9,15 +10,26 @@ export const enemySchema = z.object({
   /** 外貌与气息 */
   appearance: z.string().trim().min(1),
   abilities: z.array(z.string().trim().min(1)).min(1).max(3),
+  /** 这次遭遇的具体小场景，如「五谷庙殿角」（写进环境缓存，叙事沿用） */
+  scene: z.string().trim().min(1).max(16),
+  /** 景物意象，如「香灰未冷」「夕照」（写进环境缓存，叙事沿用） */
+  mood: z.string().trim().min(1).max(10),
   /** 战利品：只有开打前定了「有战利品」才要求写 */
   loot: itemSchema.optional(),
 })
 export type Enemy = z.infer<typeof enemySchema>
 
-/** 按开打前的安排生成敌人：有战利品时 loot 必填 */
-export function enemySchemaFor(hasLoot: boolean) {
-  if (!hasLoot) return enemySchema
-  return enemySchema.refine((e) => e.loot !== undefined, { message: '这个敌人带战利品，必须写 loot', path: ['loot'] })
+/**
+ * 按开打前的安排生成敌人：有战利品时 loot 必填；
+ * avoid 是去重缓存里的人物名和物品名，敌人名字、战利品名字和其中某一条完全相同时校验不通过（接入层发回模型修复）。
+ */
+export function enemySchemaFor(hasLoot: boolean, avoid: RecentAvoid = {}) {
+  if (!hasLoot && !avoid.characters?.length && !avoid.items?.length) return enemySchema
+  return enemySchema.superRefine((e, ctx) => {
+    if (hasLoot && e.loot === undefined) ctx.addIssue({ code: 'custom', message: '这个敌人带战利品，必须写 loot', path: ['loot'] })
+    if (isRecentName(e.name, avoid.characters)) ctx.addIssue({ code: 'custom', message: recentClashMessage('characters', e.name), path: ['name'] })
+    if (e.loot && isRecentName(e.loot.name, avoid.items)) ctx.addIssue({ code: 'custom', message: recentClashMessage('items', e.loot.name), path: ['loot', 'name'] })
+  })
 }
 
 /** 选项评级：4 上策、3 中策、2 下策、1 败招 */

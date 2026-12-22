@@ -1,4 +1,4 @@
-import { EVENT_TABLE, currentLocation } from '@cg-game/engine'
+import { currentLocation, eventTitle } from '@cg-game/engine'
 import { useGameStore } from '../game/store'
 import { acceptEvent, avoidEvent } from './flow'
 
@@ -22,7 +22,8 @@ export function TravelEventCard() {
           <p className="m-0 font-serif-cn text-base leading-relaxed text-cinnabar">{ev.context === 'wander' ? '游历途中' : `抵达${place}之前`}，前路似有动静……</p>
         ) : (
           <p className="m-0 font-serif-cn text-base leading-relaxed text-cinnabar" data-testid="event-omen">
-            【{EVENT_TABLE[ev.type].name}】{ev.type !== 'combat' ? ev.omen : ''}
+            {eventTitle(ev)}
+            {ev.type !== 'combat' ? ev.omen : ''}
           </p>
         )}
         {combat && <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm leading-relaxed">

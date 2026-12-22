@@ -13,12 +13,15 @@ import {
   type DetailFailures,
   type GameEvent,
   type GameState,
+  type TradeEncounter,
+  type TradeSide,
+  type HaggleChoice,
   type TravelEvent,
 } from '@cg-game/engine'
 import type { NarrativeEntry } from '../shell/types'
 
 export const SAVE_KEY = 'cg-game:save'
-export const SAVE_VERSION = 10
+export const SAVE_VERSION = 13
 /** 叙事条目最多保留多少条，避免存档无限变大 */
 const MAX_ENTRIES = 500
 
@@ -109,6 +112,43 @@ export interface MapDetailState {
 
 export const emptyMapDetail = (): MapDetailState => ({ pending: [], failed: {}, announced: [], exhaustedNotified: [] })
 
+/** 交易面板上的一个按钮（对话框用） */
+export interface TradeButton {
+  label: string
+  /** 主按钮（朱砂底） */
+  primary?: boolean
+  onClick: () => void
+}
+
+/** 交易面板当前显示什么：货单 / 讨价抉择 / 结局对话 */
+export type TradeView =
+  | { kind: 'shop' }
+  | {
+      kind: 'haggle'
+      side: TradeSide
+      /** 货物 id（买入）或行囊物品 id（卖出） */
+      targetId: string
+      itemName: string
+      /** 生成中为 null */
+      choice: HaggleChoice | null
+      /** 界面上第 k 个选项对应的原选项下标（打乱顺序，避免上策总在第一个） */
+      order: number[]
+      source: 'ai' | 'offline'
+    }
+  | { kind: 'dialog'; title: string; lines: string[]; buttons: TradeButton[] }
+
+/** 正在进行的交易（只在内存里，不存档；刷新页面等于这次交易作罢，钱包和行囊的变动已经写进存档） */
+export interface TradeUi {
+  id: string
+  /** 生成遭遇文字期间为 null */
+  encounter: TradeEncounter | null
+  view: TradeView
+  /** 正在处理时的提示（如「正在生成……」），按钮置灰；空闲为 null */
+  busy: string | null
+  /** 文字退回离线词池的原因（AI 写成时没有） */
+  offlineReason?: string
+}
+
 interface GameStore {
   game: GameState
   entries: NarrativeEntry[]
@@ -116,12 +156,14 @@ interface GameStore {
   combat: CombatUi | null
   /** 正在生成地图；null 表示没有（不存档） */
   mapProgress: MapProgress | null
-  /** 游历正在处理小事件（流式写经历），不存档 */
+  /** 正在处理机缘（奇遇的一种，流式写经历），不存档 */
   wanderBusy: boolean
   /** 地点 / 乡野详细描述的懒加载进度，不阻塞游戏 */
   mapDetail: MapDetailState
   /** 游历途中遇到的、等玩家选择参不参加的事件（不存档，刷新页面等于绕道而行） */
   pendingEvent: TravelEvent | null
+  /** 正在进行的交易（游历「交易」事件，见 trade/flow.ts）；null 表示没有。不存档 */
+  trade: TradeUi | null
   /** 打坐若干年 */
   meditate: (years: number) => void
   /** 尝试突破 */
@@ -144,7 +186,7 @@ interface GameStore {
   appendEntry: (kind: NarrativeEntry['kind'], text: string) => string
   /** 按 id 更新一条叙事条目的文字（流式叙事边生成边更新；比 updateLastEntry 稳，中途追加了别的条目也不会写错） */
   updateEntry: (id: string, text: string) => void
-  /** 游历正在处理小事件（流式写经历）：这期间不能再游历或前往 */
+  /** 正在处理机缘（奇遇的一种，流式写经历）：这期间不能再游历或前往 */
   setWanderBusy: (busy: boolean) => void
   /** 更新最后一条叙事条目的文字（流式叙事边生成边更新） */
   updateLastEntry: (text: string) => void
@@ -160,6 +202,10 @@ interface GameStore {
   patchMapDetail: (fn: (d: MapDetailState) => MapDetailState) => void
   /** 设置待选择的游历事件 */
   setPendingEvent: (e: TravelEvent | null) => void
+  /** 设置 / 清掉交易界面状态 */
+  setTrade: (trade: TradeUi | null) => void
+  /** 改交易界面状态（只在这场交易还是当前交易时生效） */
+  patchTrade: (id: string, patch: Partial<Omit<TradeUi, 'id'>>) => void
   /** 玩家选了抉择的第几项 */
   answerChoice: (index: number) => void
   /** 玩家选了「设法脱身（逃跑）」 */
@@ -190,6 +236,7 @@ export const useGameStore = create<GameStore>()(
         mapDetail: emptyMapDetail(),
         wanderBusy: false,
         pendingEvent: null,
+        trade: null,
         // 战斗期间所有会改变游戏状态的操作都不响应
         meditate: (years) => {
           if (!get().combat) run((g) => meditateYears(g, years))
@@ -215,7 +262,7 @@ export const useGameStore = create<GameStore>()(
           })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null, mapDetail: emptyMapDetail(), wanderBusy: false })
+          set({ ...freshState(), combat: null, pendingEvent: null, trade: null, mapDetail: emptyMapDetail(), wanderBusy: false })
         },
         appendEntry: (kind, text) => {
           const e = entry(kind, text)
@@ -235,6 +282,8 @@ export const useGameStore = create<GameStore>()(
         setMapProgress: (mapProgress) => set({ mapProgress }),
         patchMapDetail: (fn) => set((s) => ({ mapDetail: fn(s.mapDetail) })),
         setPendingEvent: (pendingEvent) => set({ pendingEvent }),
+        setTrade: (trade) => set({ trade }),
+        patchTrade: (id, patch) => set((s) => (s.trade?.id === id ? { trade: { ...s.trade, ...patch } } : {})),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
         chooseEscape: () => get().combat?.choice?.escape(),
       }
@@ -244,7 +293,7 @@ export const useGameStore = create<GameStore>()(
       version: SAVE_VERSION,
       storage: createJSONStorage(() => safeStorage),
       partialize: (s) => ({ game: s.game, entries: s.entries }),
-      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）、永久属性加成 attrBonus 补 0（版本 9）、攻击 / 防御 / 身法 / 神识合并成战力：旧物品和功法的属性效果改成 attrPower，旧 attrBonus 折算成 powerBonus（版本 10）
+      // 旧存档：补行囊（版本 1）、物品品级（版本 2）、物品类别与效果和 buffs（版本 3）、地图 map 补成 undefined（版本 5，进入后触发「天地初开」）、功法列表 techniques 补成空（版本 6）、旧版平铺地图丢掉重建成整棵树（版本 7）、运 luck 补成 50（版本 8）、永久属性加成 attrBonus 补 0（版本 9）、攻击 / 防御 / 身法 / 神识合并成战力：旧物品和功法的属性效果改成 attrPower，旧 attrBonus 折算成 powerBonus（版本 10）、钱包 wallet 按当前境界的平均身家补上（版本 11，交易模块）、去重缓存 recent 补成空的（版本 12）、实物和功法的小境界 stage 补 0（版本 13，消耗品不带）
       migrate: (persisted) => {
         const p = persisted as { game?: Parameters<typeof upgradeSavedGame>[0] } | undefined
         if (p?.game) p.game = upgradeSavedGame(p.game)

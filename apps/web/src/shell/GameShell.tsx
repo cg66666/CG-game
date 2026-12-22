@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react'
 import { CombatPanel } from '../combat/CombatPanel'
 import { useGameStore } from '../game/store'
+import { useAiActivity } from '../llm'
 import { MapProgressOverlay } from '../map/MapProgressOverlay'
 import { TravelEventCard } from '../map/TravelEventCard'
 import { localRegionId, useMapSync, wanderIn } from '../map/flow'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
+import { TradePanel } from '../trade/TradePanel'
 import { ActionBar } from './ActionBar'
+import { foregroundCall } from './aiActivity'
+import { AiLoading } from './AiLoading'
 import { demoActions, WANDER_LOCAL } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
@@ -28,7 +32,10 @@ export function GameShell() {
   const combatPhase = useGameStore((s) => s.combat?.phase ?? null)
   const inCombat = combatPhase !== null
   const hasPendingEvent = useGameStore((s) => s.pendingEvent !== null)
+  const inTrade = useGameStore((s) => s.trade !== null)
   useMapSync()
+  // 游历或赶路时的前台 AI 生成（机缘等）：行动按钮照旧置灰，行动区上方显示加载提示
+  const aiCall = foregroundCall(useAiActivity())
   // 「游历本地」选项走游历流程，其余文字仍是占位
   const send = (text: string) => {
     if (text !== WANDER_LOCAL) return sendAction(text)
@@ -42,8 +49,8 @@ export function GameShell() {
 
   // 手机上战斗开始（可能从「境界」「地图」标签发起）、进入下一阶段或游历遇到事件时，切回「推演」标签
   useEffect(() => {
-    if (mobile && (combatPhase !== null || hasPendingEvent)) setTab(PLAY_TAB)
-  }, [mobile, combatPhase, hasPendingEvent])
+    if (mobile && (combatPhase !== null || hasPendingEvent || inTrade)) setTab(PLAY_TAB)
+  }, [mobile, combatPhase, hasPendingEvent, inTrade])
   const showMain = !mobile || tab === PLAY_TAB
   const activePanel = panels.find((p) => p.id === tab)
 
@@ -62,7 +69,24 @@ export function GameShell() {
         {showMain && (
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             <NarrativeView entries={entries} />
-            {inCombat ? <CombatPanel /> : hasPendingEvent ? <TravelEventCard /> : <ActionBar actions={demoActions} onSubmit={send} />}
+            {inCombat ? (
+              <CombatPanel />
+            ) : inTrade ? (
+              <TradePanel />
+            ) : hasPendingEvent ? (
+              <TravelEventCard />
+            ) : (
+              <>
+                {aiCall && (
+                  <div className="shrink-0 border-t border-line bg-paper-2 px-4 pt-2">
+                    <div className="mx-auto max-w-160">
+                      <AiLoading key={aiCall.id} text={aiCall.text} startedAt={aiCall.startedAt} />
+                    </div>
+                  </div>
+                )}
+                <ActionBar actions={demoActions} onSubmit={send} />
+              </>
+            )}
           </main>
         )}
 

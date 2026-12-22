@@ -1,3 +1,4 @@
+import { useDevEnabled } from '../devmode/useDevSettings'
 import { panels } from '../panels'
 
 // 标签 id 不符合模块 id 规则 /^[a-z][a-z0-9-]*$/，不会与任何面板 id 冲突
@@ -5,9 +6,11 @@ export const PLAY_TAB = '__play__'
 export const PANELS_TAB = '__panels__'
 
 export function MobileTabBar({ tab, onChange }: { tab: string; onChange: (t: string) => void }) {
+  const devEnabled = useDevEnabled()
+  const visible = panels.filter((p) => !p.devOnly || devEnabled)
   const tabs =
-    panels.length > 0
-      ? [{ id: PLAY_TAB, label: '推演' }, ...panels.map((p) => ({ id: p.id, label: p.shortTitle ?? p.title }))]
+    visible.length > 0
+      ? [{ id: PLAY_TAB, label: '推演' }, ...visible.map((p) => ({ id: p.id, label: p.shortTitle ?? p.title }))]
       : [
           { id: PLAY_TAB, label: '推演' },
           { id: PANELS_TAB, label: '面板' },

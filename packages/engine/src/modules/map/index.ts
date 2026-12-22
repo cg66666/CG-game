@@ -14,6 +14,7 @@ export * from './geometry'
 export * from './schemas'
 export * from './tree'
 export * from './detail'
+export * from './origin'
 
 /** 读档后的完整地图视图（含几何）；没有地图或地图已损坏返回 null */
 export function geoMapOf(game: GameState): GeoMap | null {

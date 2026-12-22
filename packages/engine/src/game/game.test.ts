@@ -14,27 +14,27 @@ describe('newGame', () => {
     expect(g.version).toBe(1)
     expect(newGame('seed-1').rng).toBe(g.rng)
     expect(newGame('seed-2').rng).not.toBe(g.rng)
-    expect(lifespanOf(g)).toBe(100)
+    expect(lifespanOf(g)).toBe(150)
   })
 })
 
 describe('meditateYears', () => {
   it('打坐涨修为、时间前进', () => {
     const { game, events } = meditateYears(newGame('a'), 1)
-    // 炼体一境需 100，临破线 60；每年 50 → 50
-    expect(game.realm.cultivation).toBe(50)
+    // 炼体一境需 100，临破线 60；每年 24 → 24
+    expect(game.realm.cultivation).toBe(24)
     expect(game.time.year).toBe(1)
     expect(ageOf(game.time)).toBe(17)
-    expect(events[0]!.text).toBe('闭关打坐 1 年，修为 +50')
+    expect(events[0]!.text).toBe('闭关打坐 1 年，修为 +24')
   })
 
-  it('打坐 10 年只走 2 年：到临破线自动出关，不浪费寿元', () => {
+  it('打坐 10 年只走 3 年：到临破线自动出关，不浪费寿元', () => {
     const { game, events } = meditateYears(newGame('a'), 10)
     expect(game.realm.cultivation).toBe(60)
-    expect(game.time.year).toBe(2)
-    expect(ageOf(game.time)).toBe(18)
+    expect(game.time.year).toBe(3)
+    expect(ageOf(game.time)).toBe(19)
     expect(events).toHaveLength(1)
-    expect(events[0]!.text).toBe('闭关打坐 2 年，修为 +60，已达临破，自动出关（需在外历练）')
+    expect(events[0]!.text).toBe('闭关打坐 3 年，修为 +60，已达临破，自动出关（需在外历练）')
   })
 
   it('已在临破时打坐：不推进时间、不涨修为，给出原因', () => {
@@ -61,10 +61,10 @@ describe('meditateYears', () => {
     expect(events[0]!.text).toContain('无法靠打坐增加修为')
   })
 
-  // 60 岁、炼体九境修为 0：到临破线要 53 年，但只剩 40 年寿元
+  // 110 岁、炼体九境修为 0：到临破线（2640）要 110 年，但只剩 40 年寿元
   const oldAge = (): GameState => ({
     ...newGame('a'),
-    time: { year: 44, birthYear: -16 },
+    time: { year: 94, birthYear: -16 },
     realm: { realmId: 'lianti', stage: 8, cultivation: 0 },
   })
 
@@ -72,9 +72,9 @@ describe('meditateYears', () => {
     const { game, events } = meditateYears(oldAge(), 1000)
     expect(game.status).toBe('dead')
     expect(game.deathReason).toBe('寿元耗尽，坐化')
-    expect(ageOf(game.time)).toBe(100)
-    expect(game.time.year).toBe(84)
-    expect(game.realm.cultivation).toBe(2000)
+    expect(ageOf(game.time)).toBe(150)
+    expect(game.time.year).toBe(134)
+    expect(game.realm.cultivation).toBe(960) // 40 年 × 24
     expect(events.some((e) => e.text.includes('寿元耗尽'))).toBe(true)
   })
 

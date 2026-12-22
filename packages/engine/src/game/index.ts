@@ -3,6 +3,7 @@ import type { Item } from './item'
 import {
   ARTIFACT_NOTES,
   ITEMS,
+  clampStage,
   consumableValue,
   countEffect,
   type ArtifactEffect,
@@ -10,7 +11,10 @@ import {
   type ItemEffect,
 } from './items'
 import { rollPassives, trainTechniques, type Technique, type Triggered } from './techniques'
+import { emptyRecent, upgradeRecent, type RecentState } from './recent'
 import { LUCK } from '../modules/realm/attributes'
+import { initialWallet, isWallet, type Wallet } from '../modules/trade/money'
+import { hashPriceRoll } from '../modules/trade/value'
 import { validMap } from '../modules/map'
 import type { MapState } from '../modules/map'
 import { INITIAL_TIME, advanceYears, ageOf, type TimeState } from '../modules/time'
@@ -35,6 +39,7 @@ export * from './items'
 export * from './attributes'
 export * from './loot'
 export * from './techniques'
+export * from './recent'
 
 export interface GameState {
   version: 1
@@ -55,8 +60,16 @@ export interface GameState {
   powerBonus: number
   /** 运：和游历中的非交互小事件挂钩（运越高越容易发生，每发生一次降低）；不计入战力。0–100，新游戏在 40–60 里掷出，旧存档补成 50 */
   luck: number
+  /**
+   * 钱包：6 个安全整数，分别是银两、灵石、灵晶、星髓、神晶、道晶的个数（低到高，见 modules/trade/money.ts）。
+   * 新游戏给炼体境平均身家 × NEW_GAME_WALLET_FACTOR；旧存档迁移时按当前境界的平均身家 × MIGRATED_WALLET_FACTOR 补上（都是草稿）。
+   * 字段名和形状是和开发模式面板的接口约定，不要改。
+   */
+  wallet: Wallet
   /** 地图（可见的几级区域和当前位置）；旧存档没有，进入游戏时才建（createMapSkeleton） */
   map?: MapState
+  /** 去重缓存：AI 最近写过的环境、人物、物品各留最近 20 条短名（见 recent.ts）；新游戏为空，旧存档补空 */
+  recent: RecentState
   status: 'alive' | 'dead'
   deathReason?: string
 }
@@ -76,6 +89,11 @@ export interface ActionResult {
   events: GameEvent[]
 }
 
+/** 新游戏的初始钱包 = 炼体境平均身家 × 此系数【草稿】 */
+export const NEW_GAME_WALLET_FACTOR = 0.6
+/** 旧存档没有钱包时补成当前境界平均身家 × 此系数【草稿】 */
+export const MIGRATED_WALLET_FACTOR = 1
+
 /** 暂时固定的道境步数。TODO：以后由「道」模块按所修之道的强度决定。 */
 export const DEFAULT_DAO_STEPS = 9
 
@@ -89,7 +107,9 @@ export type LegacyItem = Omit<Item, 'grade' | 'category' | 'effect'> & Partial<P
  * - 物品没有类别和效果：种类是「丹药」的改成消耗品（加修为），其余改成实物、没有效果；
  * - 没有 buffs，补成 0；
  * - 没有功法列表，补成空；
- * - 没有地图（或地图结构不对），去掉 map，由前端进入游戏时重建。
+ * - 没有地图（或地图结构不对），去掉 map，由前端进入游戏时重建；
+ * - 没有钱包（或格式不对），按当前境界的平均身家 × MIGRATED_WALLET_FACTOR 放进该境界的通行货币；
+ * - 没有去重缓存 recent（或格式不对），补成空的。
  * 已是新结构的原样保留。
  */
 /** 旧存档里没有或不对的数值补成 0 */
@@ -107,7 +127,9 @@ const LEGACY_ATTR_EFFECTS = new Set(['attrAtk', 'attrDef', 'attrAgi', 'attrSpi']
 const modernEffect = <T extends string | null | undefined>(e: T): T | 'attrPower' => (typeof e === 'string' && LEGACY_ATTR_EFFECTS.has(e) ? 'attrPower' : e)
 
 export function upgradeSavedGame(
-  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck' | 'powerBonus'> & {
+  game: Omit<GameState, 'inventory' | 'buffs' | 'techniques' | 'luck' | 'powerBonus' | 'wallet' | 'recent'> & {
+    wallet?: unknown
+    recent?: unknown
     inventory?: LegacyItem[]
     buffs?: Buffs
     techniques?: Technique[]
@@ -123,15 +145,27 @@ export function upgradeSavedGame(
     // 旧版的四项属性效果（实物，以及功法物品里的具体效果）改成「战力」效果
     const out: Item = { ...item, grade: item.grade ?? 'lianti', category, effect: modernEffect(effect) as ItemEffect | null }
     if (item.techniqueEffect !== undefined) out.techniqueEffect = modernEffect(item.techniqueEffect) as Item['techniqueEffect']
+    // 小境界（用户 2026-12-08 定）：缺 stage 的实物和功法补 0（数值和加小境界之前一样）；消耗品不带小境界
+    if (category === 'consumable') delete out.stage
+    else out.stage = clampStage(out.grade, out.stage)
+    // 价格随机数（用户 2026-12-10 定）：价格不存、按当前身家现算，所以删掉遗留的绝对价格 value；缺 priceRoll（或不是两个 [0,1) 数）的按 id 哈希补上
+    delete (out as Item & { value?: unknown }).value
+    const pr: unknown = out.priceRoll
+    const validRoll = Array.isArray(pr) && pr.length === 2 && pr.every((x) => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x < 1)
+    if (!validRoll) out.priceRoll = hashPriceRoll(out.id)
     return out
   })
   const upgraded: GameState = {
     ...game,
     inventory,
     buffs: { breakthroughBonus: game.buffs?.breakthroughBonus ?? 0, healCharges: game.buffs?.healCharges ?? 0 },
-    techniques: Array.isArray(game.techniques) ? game.techniques.map((t) => ({ ...t, effect: modernEffect(t.effect) as Technique['effect'] })) : [],
+    techniques: Array.isArray(game.techniques)
+      ? game.techniques.map((t) => ({ ...t, effect: modernEffect(t.effect) as Technique['effect'], stage: clampStage(t.grade, t.stage) }))
+      : [],
     powerBonus: positive(game.powerBonus) || legacyPowerBonus(game.attrBonus),
     luck: typeof game.luck === 'number' && Number.isFinite(game.luck) ? Math.min(LUCK.max, Math.max(LUCK.min, game.luck)) : LUCK.neutral,
+    wallet: isWallet(game.wallet) ? [...game.wallet] : initialWallet(game.realm.realmId, MIGRATED_WALLET_FACTOR),
+    recent: upgradeRecent(game.recent),
   }
   delete (upgraded as { attrBonus?: unknown }).attrBonus // 旧字段，已折算进 powerBonus
   // 地图：旧存档没有（补成 undefined，进入后触发「天地初开」）；结构不对的也丢掉重建
@@ -156,6 +190,8 @@ export function newGame(seed: string): GameState {
     techniques: [],
     powerBonus: 0,
     luck: Math.round(lo + lv * (hi - lo)),
+    wallet: initialWallet('lianti', NEW_GAME_WALLET_FACTOR),
+    recent: emptyRecent(),
     status: 'alive',
   }
 }

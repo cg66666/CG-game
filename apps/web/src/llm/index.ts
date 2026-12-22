@@ -43,6 +43,55 @@ export function getLogStore(): LlmLogStore | null {
   return store
 }
 
+// ---- 进行中的 AI 调用：界面据此显示加载提示 ----
+/** 一次进行中的 AI 调用（label 没传时为空串） */
+export interface AiCall {
+  id: number
+  label: string
+  startedAt: number
+}
+
+const NO_CALLS: readonly AiCall[] = []
+let activeCalls: readonly AiCall[] = NO_CALLS
+let nextCallId = 1
+const activityListeners = new Set<() => void>()
+
+function setActiveCalls(next: readonly AiCall[]) {
+  activeCalls = next.length === 0 ? NO_CALLS : next
+  activityListeners.forEach((fn) => fn())
+}
+
+/** 登记一次调用，成功、失败、取消都会在结束时移除 */
+async function trackCall<T>(label: string | undefined, run: () => Promise<T>): Promise<T> {
+  const call: AiCall = { id: nextCallId++, label: label ?? '', startedAt: Date.now() }
+  setActiveCalls([...activeCalls, call])
+  try {
+    return await run()
+  } finally {
+    setActiveCalls(activeCalls.filter((c) => c.id !== call.id))
+  }
+}
+
+function withActivity(client: LlmClient): LlmClient {
+  return {
+    generateText: (o) => trackCall(o.label, () => client.generateText(o)),
+    streamText: (o) => trackCall(o.label, () => client.streamText(o)),
+    generateObject: (o) => trackCall(o.label, () => client.generateObject(o)),
+  }
+}
+
+function subscribeActivity(fn: () => void) {
+  activityListeners.add(fn)
+  return () => {
+    activityListeners.delete(fn)
+  }
+}
+
+/** 订阅进行中的 AI 调用列表（按开始时间排序；没有时返回同一个空数组） */
+export function useAiActivity(): readonly AiCall[] {
+  return useSyncExternalStore(subscribeActivity, () => activeCalls)
+}
+
 // ---- 客户端：设置改了就重新创建 ----
 let cache: { key: string; store: LlmLogStore | null; client: LlmClient } | null = null
 
@@ -52,7 +101,7 @@ export function getLlmClient(): LlmClient {
   const log = getLogStore()
   const key = JSON.stringify(config)
   if (cache && cache.key === key && cache.store === log) return cache.client
-  const client = createLlmClient(config, log ?? undefined)
+  const client = withActivity(createLlmClient(config, log ?? undefined))
   cache = { key, store: log, client }
   return client
 }

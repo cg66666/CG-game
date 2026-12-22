@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import {
-  WANDER,
   PHASE_LABELS,
   REALM_NUMBERS,
   ATTRIBUTES,
@@ -11,6 +10,8 @@ import {
   realmPhase,
   requiredCultivation,
   vergeLine,
+  wanderMaxYears,
+  wanderMeanYears,
   type AttributeEntry,
   type RealmPhase,
 } from '@cg-game/engine'
@@ -26,6 +27,9 @@ const PHASE_STYLE: Record<RealmPhase, string> = {
 
 const BTN =
   'min-h-11 rounded-sm border border-gold/60 px-3 font-serif-cn text-sm tracking-widest text-ink hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
+
+/** 平均游历年数：小于 10 保留一位小数，其余取整并分隔千位 */
+const formatWanderMean = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString('zh-CN'))
 
 const MEDITATE_OPTIONS = [1, 10, 100]
 
@@ -75,11 +79,11 @@ export function RealmPanel() {
   const game = useGameStore((s) => s.game)
   const meditate = useGameStore((s) => s.meditate)
   const breakthrough = useGameStore((s) => s.breakthrough)
-  const gainExp = useGameStore((s) => s.gainExp)
   const inCombat = useGameStore((s) => s.combat !== null)
+  // 交易中照战斗时一样禁用打坐、游历、突破
+  const inTrade = useGameStore((s) => s.trade !== null)
   const canWander = useGameStore(canTravelNow)
   const regionId = localRegionId(game)
-  const [expText, setExpText] = useState('100')
 
   const { realm } = game
   const dead = game.status === 'dead'
@@ -96,6 +100,8 @@ export function RealmPanel() {
     ? '已坐化'
     : inCombat
       ? '历练进行中'
+      : inTrade
+        ? '正在交易'
       : speed === 0
         ? '此境界无法靠打坐增加修为'
         : phase === 'verge'
@@ -103,9 +109,6 @@ export function RealmPanel() {
           : phase === 'full'
             ? '修为已圆满，等待突破'
             : null
-
-  const exp = Number(expText)
-  const expValid = expText.trim() !== '' && Number.isFinite(exp) && exp > 0
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -181,13 +184,15 @@ export function RealmPanel() {
             disabled={dead || !canWander || !regionId}
             onClick={() => regionId && void wanderIn(regionId)}
           >
-            {inCombat ? '游历中……' : '游历本地'}
+            {inCombat ? '游历中……' : inTrade ? '交易中……' : '游历本地'}
           </button>
           <span className="text-xs text-ink-soft">
-            每年约 {Math.round(WANDER.eventChancePerYear * 100)}% 遇事，遇事即止，至多 {WANDER.maxYears} 年；除战斗外的事件暂为占位
+            一次游历至多 {formatNumber(wanderMaxYears(game.realm.realmId))} 年，平均约 {formatWanderMean(wanderMeanYears(game.realm.realmId))} 年遇一事，遇事即止；任务、宗门、交际暂为占位
           </span>
         </div>
-        <p className="m-0 text-xs text-ink-soft">途中或有小机缘（消耗运）</p>
+        <p className="m-0 text-xs text-ink-soft">
+          奇遇里含机缘（少见，直接结算，会扣运；运为 0 时没有机缘）和历险（寻宝、探险、天灾，待补充）
+        </p>
         {game.buffs.healCharges > 0 && (
           <p className="m-0 text-xs text-gold">疗伤 ×{game.buffs.healCharges}（下次落败免养伤）</p>
         )}
@@ -195,7 +200,7 @@ export function RealmPanel() {
 
       <section aria-label="突破" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={BTN} disabled={dead || inCombat || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
+          <button type="button" className={BTN} disabled={dead || inCombat || inTrade || phase !== 'full' || chance === null} onClick={() => breakthrough()}>
             突破
           </button>
           <span className="text-xs text-ink-soft">
@@ -210,32 +215,6 @@ export function RealmPanel() {
         )}
         {!dead && phase !== 'full' && <p className="m-0 text-xs leading-relaxed text-ink-soft">小境界修为圆满后方可突破。</p>}
       </section>
-
-      <details className="rounded-sm border border-dashed border-line px-3 py-2">
-        <summary className="cursor-pointer text-xs leading-relaxed text-ink-soft">
-          调试：外部修为（战斗、奇遇接入前临时使用）
-        </summary>
-        <form
-          className="mt-3 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            if (expValid) gainExp(exp)
-          }}
-        >
-          <input
-            type="number"
-            min={1}
-            inputMode="numeric"
-            aria-label="修为数值"
-            value={expText}
-            onChange={(e) => setExpText(e.target.value)}
-            className="min-h-11 min-w-0 flex-1 rounded-sm border border-line bg-paper px-3 text-base text-ink focus:border-gold focus:outline-none"
-          />
-          <button type="submit" className={BTN} disabled={dead || inCombat || !expValid}>
-            获得修为
-          </button>
-        </form>
-      </details>
     </div>
   )
 }

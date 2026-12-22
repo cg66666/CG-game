@@ -9,11 +9,10 @@ import {
   applyTask,
   detailKey,
   detailNotices,
-  fallbackItemData,
-  finishItemIncident,
   detailTasks,
   detailsSchemaFor,
-  EVENT_TABLE,
+  eventTitle,
+  resolveEventContent,
   currentLocation,
   geoMapOf,
   mapSchemaFor,
@@ -37,8 +36,8 @@ import {
   type MapTask,
 } from '@cg-game/engine'
 import type { ChatMessage, ModelTier } from '@cg-game/llm'
+import { eventOverrides } from '../devmode/overrides'
 import { EVENT_RUNNERS } from '../events'
-import { nameIncidentItem, narrateIncident } from '../events/incident'
 import { useGameStore } from '../game/store'
 import { checkReady, getLlmClient } from '../llm'
 import { promptFiles } from '../prompts/files'
@@ -337,9 +336,9 @@ export function useMapSync() {
 
 // ---- 游历 ----
 
-/** 能不能前往：不在战斗、没有待选事件、不在生成地图、没坐化、有地图 */
+/** 能不能前往：不在战斗、不在交易、没有待选事件、不在生成地图、没坐化、有地图 */
 export function canTravelNow(s: ReturnType<typeof useGameStore.getState>): boolean {
-  return !s.combat && !s.pendingEvent && !s.mapProgress && !s.wanderBusy && s.game.status === 'alive' && s.game.map !== undefined
+  return !s.combat && !s.trade && !s.pendingEvent && !s.mapProgress && !s.wanderBusy && s.game.status === 'alive' && s.game.map !== undefined
 }
 
 /** 前往任意一个最低一级的地点：移动（按距离花年数，得保底经验）→ 掷事件 → 无事 / 事件卡 / 直接开打 */
@@ -356,7 +355,7 @@ export async function travel(cellId: string): Promise<void> {
   st.commitResult(moved)
   // 路上坐化（寿元耗尽）后不再掷途中事件
   if (store().game.status === 'dead') return
-  const rolled = rollTravelEvent(store().game)
+  const rolled = rollTravelEvent(store().game, eventOverrides())
   store().setGame(rolled.game)
   const name = currentLocation(rolled.game)?.cell.name ?? '目的地'
   const ev = rolled.event
@@ -364,11 +363,19 @@ export async function travel(cellId: string): Promise<void> {
     store().appendEntry('narration', `一路平安，抵达${name}。`)
     return
   }
+  await startEvent(ev)
+}
+
+/**
+ * 遇上事件后怎么开始：可避免的显示事件卡；不可避免的直接执行（战斗写伏击，其他类型写预兆）；
+ * 不出卡的内容（奇遇·机缘）直接结算，不写预兆，由奇遇的入口自己写经历；不可避免的出卡内容（伏击的战斗、奇遇·历险·天灾）先写一句再执行。
+ */
+async function startEvent(ev: TravelEvent): Promise<void> {
   if (ev.avoidable) {
     store().setPendingEvent(ev)
     return
   }
-  store().appendEntry('narration', unavoidableText(ev))
+  if (resolveEventContent(ev.type, ev.path)?.card !== false) store().appendEntry('narration', unavoidableText(ev))
   await runEvent(ev)
 }
 
@@ -377,15 +384,15 @@ export async function runEvent(ev: TravelEvent): Promise<void> {
   await EVENT_RUNNERS[ev.type]({ event: ev, appendEntry: store().appendEntry })
 }
 
-/** 不可避免的事件开始时写进叙事的话：战斗是伏击，其他类型写预兆（如天灾） */
+/** 不可避免的事件开始时写进叙事的话：战斗是伏击，其他写「【奇遇·历险·天灾】预兆」 */
 function unavoidableText(ev: TravelEvent): string {
   if (ev.type === 'combat') return ev.context === 'wander' ? '游历途中遭遇伏击，避无可避。' : '途中遭遇伏击，避无可避。'
-  return `【${EVENT_TABLE[ev.type].name}】${ev.omen}`
+  return `${eventTitle(ev)}${ev.omen}`
 }
 
 /**
  * 游历：在一片最低一级区域（乡野）里一直走，直到遇上第一件事为止（见引擎 wander）。
- * 不在这片区域里会先赶路；遇事时可避免的显示事件卡，不可避免的直接开战；没遇事（或坐化）就结束。
+ * 不在这片区域里会先赶路；遇事时可避免的显示事件卡，不可避免的直接开战，奇遇里的机缘直接结算并写成经历；没遇事（或坐化）就结束。
  * 战斗中、事件待选、生成地图中不能游历。
  */
 export async function wanderIn(regionId: string): Promise<void> {
@@ -393,44 +400,15 @@ export async function wanderIn(regionId: string): Promise<void> {
   if (!canTravelNow(st)) return
   let r: ReturnType<typeof wander>
   try {
-    r = wander(st.game, regionId)
+    r = wander(st.game, regionId, eventOverrides())
   } catch (e) {
     st.appendEntry('system', errorMessage(e))
     return
   }
   store().commitResult({ game: r.game, events: r.events })
-  // 游历中的非交互小事件：写在游历汇总之后、交互事件卡之前；按顺序流式写一段经历，再追加汇总事件
-  if (r.incidents.length > 0) {
-    const seed = r.game.seed
-    store().setWanderBusy(true)
-    try {
-      const previous: string[] = []
-      for (const incident of r.incidents) {
-        let inc = incident
-        // 收获是实物：先让 AI 起名（失败用占位名），再放进行囊，然后才写经历（经历里写得到的物品）
-        if (inc.pendingItem) {
-          const named = (await nameIncidentItem(inc)) ?? fallbackItemData(inc.pendingItem)
-          if (store().game.seed !== seed) return
-          const done = finishItemIncident(store().game, inc, named)
-          store().setGame(done.game)
-          inc = done.incident
-        }
-        const text = await narrateIncident(inc, seed, previous)
-        if (text) previous.push(text)
-        if (store().game.seed !== seed) return
-        for (const e of inc.events) store().appendEntry(e.kind === 'narration' ? 'narration' : 'system', e.text)
-      }
-    } finally {
-      store().setWanderBusy(false)
-    }
-  }
-  if (r.game.status === 'dead' || !r.event) return
-  if (r.event.avoidable) {
-    store().setPendingEvent(r.event)
-    return
-  }
-  store().appendEntry('narration', unavoidableText(r.event))
-  await runEvent(r.event)
+  // 遇事即停（一次游历只触发一件事）：机缘是奇遇的一种内容，直接结算，运和修为等已经在 r.game 里；没遇事（或坐化、回档）就结束
+  if (!r.event) return
+  await startEvent(r.event)
 }
 
 /** 当前所在的最低一级区域（乡野）的 id；没有地图返回 undefined */

@@ -3,7 +3,7 @@
 // 并一层层套用「等比缩放进父格子的外接矩形」的变换，得到每个格子的全局坐标（渲染用的是同一套变换）。
 import type { GameState } from '../../game'
 import { hashSeed, nextRandom } from '../../random'
-import { getRealm, realmSystemText } from '../realm'
+import { REALMS, getRealm, realmSystemText } from '../realm'
 import { MAP_CELL_COUNT, MAP_INSPIRATIONS, MAP_SCALES, MAX_MAP_LEVEL, PLACEHOLDER, namingOf, terrainsForLevel } from './data'
 import { ROOT_POLYGON, boundsOf, polygonArea, subdivide, type CellGeometry, type Point } from './geometry'
 import {
@@ -28,12 +28,20 @@ export function realmOrderOf(game: GameState): number {
   return getRealm(game.realm.realmId)?.order ?? 1
 }
 
-/** 大境界序号为 o 时应可见的区域级别：[o, …, min(o+2, 16)] */
+/**
+ * 地图档位：大境界序号 ≤ realmOrder 且不是过渡境界（flags.transitional）的境界个数。
+ * 过渡境界不扩地图（视野和前一个境界相同）；读的是境界数据里的标记，作者改了过渡境界，地图自动跟着变。
+ */
+export function mapTierOf(realmOrder: number): number {
+  return REALMS.filter((r) => r.order <= realmOrder && !r.flags.transitional).length
+}
+
+/** 大境界序号为 o 时应可见的区域级别：[t, t+1, t+2]，t = mapTierOf(o)，按 MAX_MAP_LEVEL 封顶 */
 export function requiredLevels(realmOrder: number): number[] {
   if (!Number.isInteger(realmOrder) || realmOrder < 1 || realmOrder > MAX_MAP_LEVEL) throw new Error(`大境界序号必须是 1 到 ${MAX_MAP_LEVEL} 的整数`)
-  const top = Math.min(realmOrder + 2, MAX_MAP_LEVEL)
+  const t = mapTierOf(realmOrder)
   const levels: number[] = []
-  for (let l = realmOrder; l <= top; l++) levels.push(l)
+  for (let l = t; l <= Math.min(t + 2, MAX_MAP_LEVEL); l++) levels.push(l)
   return levels
 }
 
@@ -354,7 +362,7 @@ export function createMapSkeleton(game: GameState): GameState {
 // ---- 同步整理 ----
 
 /**
- * 同步整理可见的级别（不需要 AI），让树正好覆盖 [o, o+2]：
+ * 同步整理可见的级别（不需要 AI），让树正好覆盖 requiredLevels（[t, t+2]，t 为地图档位，见 mapTierOf；旧存档按旧规则建的树整体下移也走这里）：
  * - 突破后：去掉比 o 更低的各级（最低一级的格子整体成为上一级的格子，主角站到它所在的那个格子上），
  *   原来的最高一级整体成为新的更大区域里的一个格子，其余格子补成占位的子树；
  * - 道境身死回档后：去掉多余的最高一级（只留主角所在的那个下级区域），最低一级的每个格子补出占位的下级区域，主角站到新细分里的一个格子上。
