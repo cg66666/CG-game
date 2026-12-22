@@ -14,6 +14,8 @@ export function TravelEventCard() {
   const place = useGameStore((s) => currentLocation(s.game)?.cell.name ?? '此地')
   if (!ev) return null
   const combat = ev.type === 'combat' ? ev : null
+  /** 绕道要扣的运（目前只有仇人挑衅有） */
+  const luckCost = ev.type === 'social' ? ev.avoidLuckCost : undefined
 
   return (
     <div className={WRAP} data-testid="travel-event-card">
@@ -39,13 +41,14 @@ export function TravelEventCard() {
           </dd>
         </dl>}
         {combat && <p className="m-0 text-xs text-ink-soft">以上只是推测，未必准确。</p>}
+        {luckCost ? <p className="m-0 text-sm text-ink">绕道要折损 {luckCost} 点运</p> : null}
         <div className="flex gap-2">
           <button
             type="button"
             onClick={() => void acceptEvent()}
             className="min-h-11 flex-1 rounded-sm bg-cinnabar px-4 font-serif-cn text-sm tracking-widest text-paper focus-visible:outline-2 focus-visible:outline-gold"
           >
-            前去一探
+            {luckCost ? '应战' : '前去一探'}
           </button>
           <button
             type="button"

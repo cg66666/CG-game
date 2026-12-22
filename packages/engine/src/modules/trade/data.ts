@@ -5,8 +5,8 @@
 
 import type { ArtifactEffect, ConsumableEffect } from '../../game/items'
 
-/** 来人：普通行商 / 劫匪假扮（黑吃黑）/ 神秘商人 */
-export type TradeWho = 'normal' | 'bandit' | 'mystic'
+/** 来人：普通行商 / 劫匪假扮（黑吃黑）/ 神秘商人 / 熟人（交际模块的买卖与置换，不在交易内容表里，见 friend.ts） */
+export type TradeWho = 'normal' | 'bandit' | 'mystic' | 'friend'
 /** 行商的真实强弱（相对主角）：弱一境 / 同境界 / 强一境（一境 = 一个小境界，对应战斗的 offset −1 / 0 / +1） */
 export type TradeStrength = 'weak' | 'even' | 'strong'
 /** 行商的身家档位 */
@@ -97,7 +97,7 @@ export const tradeWhoOfContent = (id: string | undefined): TradeWho => TRADE_WHO
 /** 来人 → 交易内容 id（开发模式把「交易：来人」映射成强制交易模块的内容时用） */
 export const tradeContentOfWho = (who: TradeWho): string => Object.keys(TRADE_WHO_BY_CONTENT).find((k) => TRADE_WHO_BY_CONTENT[k] === who) ?? 'merchant'
 
-export const WHO_LABELS: Record<TradeWho, string> = { normal: '普通行商', bandit: '劫匪假扮的行商', mystic: '神秘商人' }
+export const WHO_LABELS: Record<TradeWho, string> = { normal: '普通行商', bandit: '劫匪假扮的行商', mystic: '神秘商人', friend: '熟人' }
 
 export const GOODS_KIND_LABELS: Record<GoodsKind, string> = { consumable: '消耗品', artifact: '实物', technique: '功法' }
 

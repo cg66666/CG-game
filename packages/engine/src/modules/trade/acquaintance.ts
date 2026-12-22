@@ -9,6 +9,10 @@ import { sig3Big } from './money'
 
 /** 熟人买卖的数值表（草稿） */
 export const ACQUAINTANCE_TRADE = {
+  /** 一场里对方拿出的货物件数（含两端） */
+  goodsCount: [2, 3] as const,
+  /** 讨价选到败招时扣的好感 */
+  haggleBadFavor: 3,
   /** 好感 20 起能交易，到 100 封顶：t = clamp((好感 − 20) / 80, 0, 1)，下面的 [a, b] 都按 t 从 a 线性插值到 b */
   favorRange: [20, 100] as const,
   /** 只能物的概率 = clamp(base + perRealm × 大境界差（对方 − 主角）, min, max)；max < 0.5，保证钱或物始终是大头 */
@@ -26,6 +30,8 @@ export const ACQUAINTANCE_TRADE = {
     fuzzy: 0.15,
     /** 一次最多拿几件物品去换 */
     maxOffer: 3,
+    /** 每件货最多提议置换几次 */
+    maxTries: 3,
   },
 }
 

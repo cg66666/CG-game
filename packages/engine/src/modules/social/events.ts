@@ -1,15 +1,61 @@
-// 交际的引擎侧入口（接到 ENGINE_EVENT_HANDLERS.social）：先把人脉里的活人推演到今年，再决定遇到的是熟人还是生人。
+// 交际的引擎侧入口（接到 ENGINE_EVENT_HANDLERS.social）：先把人脉里的活人推演到今年，再决定遇到的是熟人还是生人，熟人按顺序定内容。
 // 本文件不能在运行时引用 modules/events（它反过来引用本文件），只引用类型。
-import type { GameState } from '../../game'
+import type { ActionResult, GameState } from '../../game'
 import { nextRandom } from '../../random'
 import type { EngineEventHandler, SocialEvent } from '../events'
 import { SOCIAL } from './data'
 import { catchUpAll, personInReach } from './people'
-import type { Person } from './types'
+import type { AcquaintanceKind, Person } from './types'
 
 /** 熟人在事发地点附近时，这次相遇的概率 */
 export function meetChance(favor: number): number {
   return Math.min(SOCIAL.meetMaxChance, SOCIAL.meetBaseChance + Math.abs(favor) * SOCIAL.meetChancePerFavor)
+}
+
+/** 好感够赠与门槛时，这次相遇是赠与的概率 */
+export function giftChance(favor: number): number {
+  return Math.min(SOCIAL.giftMaxChance, SOCIAL.giftBaseChance + (favor - SOCIAL.giftFavor) * SOCIAL.giftChancePerFavor)
+}
+
+/** 好感是否够得上这项内容（内容表的 available 和开发模式强制时挑人都用它） */
+export function favorAllows(kind: AcquaintanceKind, favor: number): boolean {
+  switch (kind) {
+    case 'clash':
+      return true
+    case 'provoke':
+    case 'ambush':
+      return favor <= SOCIAL.foeFavor
+    case 'discuss':
+      return favor >= SOCIAL.discussFavor
+    case 'gift':
+      return favor >= SOCIAL.giftFavor
+    case 'trade':
+      return favor >= SOCIAL.tradeFavor
+    case 'reunion':
+      return favor > SOCIAL.foeFavor
+  }
+}
+
+/** 能被遇到的熟人：活着、不在同行 */
+export const meetable = (game: GameState): Person[] => game.social.people.filter((p) => !p.death && p.companionSince === undefined)
+
+/** 遇到熟人后定内容：按 交战 → 挑衅 / 偷袭 → 论道 → 赠与 → 买卖 → 叙旧 的顺序，前面的中了就不看后面的 */
+export function rollAcquaintanceKind(favor: number, rng: number): [AcquaintanceKind, number] {
+  let r = rng
+  const hit = (chance: number): boolean => {
+    const [v, next] = nextRandom(r)
+    r = next
+    return v < chance
+  }
+  const kind = ((): AcquaintanceKind => {
+    if (hit(SOCIAL.clashChance)) return 'clash'
+    if (favorAllows('provoke', favor)) return hit(SOCIAL.provokeChance) ? 'provoke' : 'ambush'
+    if (favorAllows('discuss', favor) && hit(SOCIAL.discussChance)) return 'discuss'
+    if (favorAllows('gift', favor) && hit(giftChance(favor))) return 'gift'
+    if (favorAllows('trade', favor) && hit(SOCIAL.tradeChance)) return 'trade'
+    return 'reunion'
+  })()
+  return [kind, r]
 }
 
 /** 一批人里 |好感| 最大的（并列取靠前的） */
@@ -17,8 +63,11 @@ function strongestTie(people: readonly Person[]): Person | undefined {
   return people.reduce<Person | undefined>((best, p) => (!best || Math.abs(p.favor) > Math.abs(best.favor) ? p : best), undefined)
 }
 
-/** 认出熟人时的预兆；好感只影响语气，不显示数字 */
-function recognizeOmen(p: Person): string {
+/** 事件卡上的预兆：叙旧、论道、赠与、买卖用同一种，不剧透；好感只影响语气，不显示数字 */
+function omenOf(kind: AcquaintanceKind, p: Person): string {
+  if (kind === 'clash') return `前方传来金铁交击之声，细看其中一人竟是${p.name}。`
+  if (kind === 'provoke') return `${p.name}横在道中，抱臂冷笑，分明是冲着你来的。`
+  if (kind === 'ambush') return `道旁忽起杀机，一道身影暴起扑来，竟是${p.name}！`
   return p.favor < 0
     ? `前面那道身影你认得，是${p.name}。旧日的过节还没了结，对方显然也看见了你。`
     : `前面那道身影有些眼熟，细看竟是${p.name}。`
@@ -28,8 +77,8 @@ function recognizeOmen(p: Person): string {
 function rollAcquaintance(game: GameState): { game: GameState; person: Person | undefined } {
   let rng = game.rng
   const hits: Person[] = []
-  for (const p of game.social.people) {
-    if (p.death || !personInReach(game, p)) continue
+  for (const p of meetable(game)) {
+    if (!personInReach(game, p)) continue
     const [v, next] = nextRandom(rng)
     rng = next
     if (v < meetChance(p.favor)) hits.push(p)
@@ -40,18 +89,45 @@ function rollAcquaintance(game: GameState): { game: GameState; person: Person | 
 export const socialHandler: EngineEventHandler = (game, ctx) => {
   let g = catchUpAll(game)
   let person: Person | undefined
-  if (ctx.path[0] === 'acquaintance') {
-    // 只会是开发模式强制的：优先在附近的活人里挑，附近没有就在全部活人里挑
-    const alive = g.social.people.filter((p) => !p.death)
-    const near = alive.filter((p) => personInReach(g, p))
-    person = strongestTie(near.length > 0 ? near : alive)
+  // 开发模式强制到哪一层：['acquaintance'] 只定人，内容按规则掷；['acquaintance', kind] 内容也按强制的来
+  const [top, sub] = ctx.forcedPath ?? []
+  const forcedKind = top === 'acquaintance' ? (sub as AcquaintanceKind | undefined) : undefined
+  if (top === 'acquaintance') {
+    // 优先在附近的人里挑，附近没有就在全部符合条件的人里挑
+    const eligible = meetable(g).filter((p) => !forcedKind || favorAllows(forcedKind, p.favor))
+    const near = eligible.filter((p) => personInReach(g, p))
+    person = strongestTie(near.length > 0 ? near : eligible)
     if (!person) return { game: g, event: null }
-  } else if (!(ctx.forced && ctx.path[0] === 'stranger')) {
+  } else if (top !== 'stranger') {
     ;({ game: g, person } = rollAcquaintance(g))
   }
-  const base = { type: 'social', avoidable: ctx.avoidable, context: ctx.context } as const
-  const event: SocialEvent = person
-    ? { ...base, path: ['acquaintance'], omen: recognizeOmen(person), personId: person.id }
-    : { ...base, path: ctx.path, omen: ctx.content.omen }
+
+  if (!person) {
+    const event: SocialEvent = { type: 'social', path: ctx.path, avoidable: ctx.avoidable, context: ctx.context, omen: ctx.content.omen }
+    return { game: g, event }
+  }
+  let kind = forcedKind
+  if (!kind) {
+    const [rolled, rng] = rollAcquaintanceKind(person.favor, g.rng)
+    kind = rolled
+    g = { ...g, rng }
+  }
+  const event: SocialEvent = {
+    type: 'social',
+    path: ['acquaintance', kind],
+    // 偷袭不可避，直接开打
+    avoidable: kind !== 'ambush',
+    context: ctx.context,
+    omen: omenOf(kind, person),
+    personId: person.id,
+    ...(kind === 'provoke' ? { avoidLuckCost: SOCIAL.provokeAvoidLuck } : {}),
+  }
   return { game: g, event }
+}
+
+/** 事件卡上选了「绕道而行」时调用：只有绕开仇人挑衅要扣运（最低到 0），其余什么也不发生 */
+export function avoidSocialEvent(game: GameState, event: SocialEvent): ActionResult {
+  if (!event.avoidLuckCost) return { game, events: [] }
+  const cost = Math.min(game.luck, event.avoidLuckCost)
+  return { game: { ...game, luck: game.luck - cost }, events: [{ kind: 'system', text: cost > 0 ? `你绕道避开了对方，运 −${cost}` : '你绕道避开了对方' }] }
 }

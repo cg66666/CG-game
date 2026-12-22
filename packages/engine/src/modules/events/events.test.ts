@@ -64,7 +64,7 @@ describe('事件类型表', () => {
       for (const o of listEventContents(t)) {
         if (o.container) continue
         const c = resolveEventContent(t, o.path)!
-        const want = t === 'combat' ? 'roll' : o.key === 'encounter/adventure/calamity' ? 'never' : 'always'
+        const want = t === 'combat' ? 'roll' : o.key === 'encounter/adventure/calamity' || o.key === 'social/acquaintance/ambush' ? 'never' : 'always'
         if (c.card) expect(c.avoidable, o.key).toBe(want)
       }
     }
@@ -146,7 +146,7 @@ describe('事件入口表', () => {
     }
   })
 
-  it('交际：没有人脉时生人四档照常抽，只多掷一次档位；强制内容带 forced，熟人权重 0 但可以强制', () => {
+  it('交际：没有人脉时生人四档照常抽，只多掷一次档位；强制内容按强制的来，熟人权重 0 但可以强制', () => {
     const { game, event } = buildTravelEvent(g, 'social', '某地', 'wander')
     expect(event).toMatchObject({ type: 'social', avoidable: true, context: 'wander' })
     expect(event!.path[0]).toBe('stranger')
@@ -244,6 +244,7 @@ describe('两层概率表（用户 2026-12-08 定）', () => {
     expect(listEventContents('sect').map((o) => o.key)).toEqual(['sect/sect'])
     expect(listEventContents('social').map((o) => o.key)).toEqual([
       'social/stranger', 'social/stranger/choice', 'social/stranger/pass', 'social/stranger/nod', 'social/stranger/fight', 'social/acquaintance',
+      ...['reunion', 'discuss', 'gift', 'trade', 'clash', 'provoke', 'ambush'].map((k) => `social/acquaintance/${k}`),
     ])
     expect(listEventContents('trade').map((o) => [o.key, o.label])).toEqual([
       ['trade/merchant', '普通行商'], ['trade/bandit', '劫匪假扮'], ['trade/mystic', '神秘商人'],

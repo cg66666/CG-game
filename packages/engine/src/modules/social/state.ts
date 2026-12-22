@@ -62,6 +62,8 @@ function readPerson(v: unknown): Person | null {
   }
   if (isObject(death) && isNumber(death.year) && isString(death.reason)) p.death = { year: death.year, reason: death.reason }
   if (v.deathKnown === true && p.death) p.deathKnown = true
+  // 已故但还没告知的同行者保留标记，下次 finishJourney 告知
+  if (isNumber(v.companionSince) && !p.deathKnown) p.companionSince = v.companionSince
   return p
 }
 

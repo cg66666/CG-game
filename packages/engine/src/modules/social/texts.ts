@@ -1,14 +1,20 @@
 // 交际的文字部分：离线文案、AI 输出校验、提示词变量（接口约定见 docs/social.md）。
 // 代码定好一切数值和胜负，这里只处理文字。不引用 social/meeting、social/people（避免循环依赖）。
 import { z } from 'zod'
-import type { GameState } from '../../game'
+import type { GameState, PendingItem } from '../../game'
+import { describePendingItem } from '../../game/loot'
 import { isRecentName, recentClashMessage, recentPromptText } from '../../game/recent'
 import { nextRandom } from '../../random'
 import { MAP_SCALES, mapTierOf, originPromptText, placePromptText } from '../map'
 import { REALMS, REALM_NUMBERS, formatRealm, getRealm, type RealmState } from '../realm'
 import { pronounMismatch } from '../trade'
 import {
+  DISCUSS_NARRATIONS,
   FEMALE_NAMES,
+  GIFT_NAMES,
+  GIFT_NARRATIONS,
+  OFFLINE_CLASHES,
+  OFFLINE_FEUDS,
   MALE_NAMES,
   NOD_NARRATIONS,
   OFFLINE_CHOICES,
@@ -20,10 +26,19 @@ import {
   REUNION_NARRATIONS,
   type OfflineTier,
 } from './offline'
-import type { Meeting, MeetingText, Person, SocialState, Talent } from './types'
+import type { FeudLines, FightLines, Meeting, MeetingText, Person, SocialState, Talent } from './types'
 
 const pronounOf = (female: boolean) => (female ? '她' : '他')
 const orderOf = (realmId: string) => getRealm(realmId)?.order ?? 1
+
+/** 是不是熟人相遇（人脉里的人；生人的四档之外都是） */
+const isKnown = (kind: Meeting['kind']) => kind !== 'choice' && kind !== 'pass' && kind !== 'nod' && kind !== 'fight'
+
+/** 好友 / 一般 / 仇人（分界见 docs/social.md「熟人相遇」），只决定文字怎么写 */
+function standingOf(favor: number): 'friend' | 'plain' | 'foe' {
+  if (favor >= 20) return 'friend'
+  return favor <= -60 ? 'foe' : 'plain'
+}
 
 // ---- 离线文案 ----
 
@@ -50,15 +65,37 @@ export function offlineMeetingText(m: Omit<Meeting, 'text' | 'source'>, rng: num
   const ta = pronounOf(m.person.female)
   let person = m.person
   const fill = (s: string) => s.replaceAll('{ta}', ta).replaceAll('{name}', person.name).replaceAll('{title}', person.title)
-  const tier = tierOf((m.kind === 'reunion' ? m.reunion?.realmNow : undefined)?.realmId ?? m.person.realm.realmId)
+  const tier = tierOf((isKnown(m.kind) ? m.reunion?.realmNow : undefined)?.realmId ?? m.person.realm.realmId)
   const [scene, mood] = draw(tier.scenes)
 
-  if (m.kind === 'reunion') {
+  // 熟人：不改人物
+  if (isKnown(m.kind)) {
+    const head = { scene, mood }
+    const done = (text: MeetingText) => ({ person, text, rng: r })
+    if (m.kind === 'discuss') return done({ ...head, narration: fill(draw(DISCUSS_NARRATIONS)) })
+    if (m.kind === 'gift' && m.gift) {
+      const gift = offlineGift(m.gift, draw(GIFT_NAMES[giftGroup(m.gift)]))
+      return done({ ...head, narration: fill(draw(GIFT_NARRATIONS).replaceAll('{item}', gift.name)), gift })
+    }
+    if (m.kind === 'clash') {
+      const c = OFFLINE_CLASHES[standingOf(m.person.favor)]
+      const watch = m.fight?.watchWin ? c.lines.watch.win : m.fight?.watchDeath ? c.lines.watch.death : c.lines.watch.lose
+      const { helpWin, helpFail, betray, betrayWin, betrayFail, kill, spare } = c.lines
+      const raw = { helpWin, helpFail, watch, betray, betrayWin, betrayFail, kill, spare }
+      const lines = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, fill(v)])) as unknown as FightLines
+      return done({ ...head, narration: fill(c.narration), lines })
+    }
+    if (m.kind === 'provoke' || m.kind === 'ambush') {
+      const f = draw(OFFLINE_FEUDS[m.kind])
+      const feud = Object.fromEntries(Object.entries(f.lines).map(([k, v]) => [k, fill(v)])) as unknown as FeudLines
+      return done({ ...head, narration: fill(f.narration), feud })
+    }
+    // 叙旧、买卖（买卖只要一段普通重逢，不写变化）
     const progressed = m.reunion && realmAdvance(m.reunion.realmBefore, m.reunion.realmNow) > 0 ? 'progressed' : 'same'
     const side = m.person.favor >= 0 ? 'friendly' : 'hostile'
     const narration = fill(draw(REUNION_NARRATIONS[side][progressed]))
-    const change = fill(draw(REUNION_CHANGES[progressed]))
-    return { person, text: { scene, mood, narration, change }, rng: r }
+    if (m.kind !== 'reunion') return done({ ...head, narration })
+    return done({ ...head, narration, change: fill(draw(REUNION_CHANGES[progressed])) })
   }
 
   const name: string = draw(m.person.female ? FEMALE_NAMES : MALE_NAMES)
@@ -107,6 +144,13 @@ export function offlineMeetingText(m: Omit<Meeting, 'text' | 'source'>, rng: num
   }
   const narration = fill(draw(m.kind === 'nod' ? NOD_NARRATIONS : PASS_NARRATIONS))
   return { person, text: { ...base, narration }, rng: r }
+}
+
+const giftGroup = (p: PendingItem): keyof typeof GIFT_NAMES =>
+  p.category === 'consumable' ? 'consumable' : p.effect === 'technique' ? 'technique' : 'artifact'
+
+function offlineGift(p: PendingItem, base: { name: string; kind: string }): NonNullable<MeetingText['gift']> {
+  return { name: base.name, kind: base.kind, description: `故人相赠的${base.kind}，${describePendingItem(p).effect}。` }
 }
 
 // ---- AI 输出校验 ----
@@ -167,29 +211,107 @@ export const strangerTextSchema = z.object({
   lines: fightLinesSchema.optional(),
 })
 
-/** 重逢的输出（reunion.md 的 output） */
-export const reunionTextSchema = z.object({
-  ...commonShape,
-  change: textField(80).describe('这些年对方身上的变化，一句话'),
+const giftSchema = z.object({
+  name: textField(16).describe('所赠之物的名称'),
+  kind: textField(4, 2).describe('种类，两到四个字，如「丹药」「玉佩」'),
+  description: textField(80).describe('一句话写清外观和用途'),
 })
 
+/** 叙旧、论道、赠与的输出（reunion.md 的 output）：change 只有叙旧写，gift 只有赠与写 */
+export const reunionTextSchema = z.object({
+  ...commonShape,
+  change: textField(80).optional().describe('这些年对方身上的变化，一句话'),
+  gift: giftSchema.optional(),
+})
+
+const clashLinesSchema = z.object({
+  helpWin: textField(140).describe('你出手相助且打赢：对手退败，故人的反应'),
+  helpFail: textField(140).describe('你出手相助但没打赢：你和故人各自脱身'),
+  watch: textField(140).describe('你袖手旁观到最后，结果按本场给定的写'),
+  betray: textField(140).describe('你落井下石：你向故人动手的那一刻'),
+  betrayWin: textField(140).describe('落井下石你赢了：对方倒地，还活着'),
+  betrayFail: textField(140).describe('落井下石你没打赢：故人记恨离去'),
+  kill: textField(140).describe('你赢后斩杀故人'),
+  spare: textField(140).describe('你赢后放走故人'),
+})
+
+/** 熟人正与人交战的输出（clash.md 的 output） */
+export const clashTextSchema = z.object({ ...commonShape, lines: clashLinesSchema })
+
+const feudLinesSchema = z.object({
+  win: textField(140).describe('你赢了，对方倒地，等你处置'),
+  lose: textField(140).describe('你落败，对方扬长而去'),
+  escape: textField(140).describe('你脱身离去，胜负未分'),
+  kill: textField(140).describe('你赢后斩杀对方'),
+  spare: textField(140).describe('你赢后放过对方'),
+})
+
+/** 挑衅、偷袭的输出（feud.md 的 output） */
+export const feudTextSchema = z.object({ ...commonShape, feud: feudLinesSchema })
+
 /** 校验通过后的输出：按种类缺一部分字段 */
-type MeetingOutput = Partial<z.infer<typeof strangerTextSchema>> & z.infer<typeof commonSchema> & { change?: string }
+type MeetingOutput = Partial<z.infer<typeof strangerTextSchema>> &
+  z.infer<typeof commonSchema> & { change?: string; gift?: z.infer<typeof giftSchema>; feud?: FeudLines }
 const commonSchema = z.object(commonShape)
 
-/** 胜负写反的粗查：各结局里不该出现的说法 */
-function outcomeIssues(lines: z.infer<typeof fightLinesSchema>, watchWin: boolean): { field: string; message: string }[] {
-  const playerLost = /你被[^，。！？]{0,8}(打倒|击倒|击败|打败|放倒)|你(落败|不敌|败下阵|败了|倒地)/
-  const personLost = /(他|她|对方|此人)(落败|不敌|败下阵|败了|倒下|倒地|被[^，。！？]{0,6}(打倒|击倒|击败|打败))/
-  const personWon = /(他|她|对方|此人)(得胜|取胜|胜了|赢了|占了上风|击败|打倒|击倒|打败)/
-  const bad: [keyof typeof lines, RegExp, string][] = [
-    ['helpWin', playerLost, '是你们打赢了，不能写你落败'],
-    ['helpFail', /(你|你们|二人)(得胜|取胜|胜了|赢了|大胜)/, '是没打赢，不能写你们得胜'],
-    ['betrayWin', playerLost, '是你打赢了，不能写你落败'],
-    ['betrayFail', /被你(打倒|击倒|击败|打败)|(他|她|对方)(倒地|落败|败下阵)/, '是你没打赢，不能写对方被你打倒'],
+type Issue = { field: string; message: string }
+
+const DEATH = /身亡|身死|毙命|气绝|丧命|丧生|殒命|陨落|断气|没了气息|咽了气|没能起来|没有起来|死去|死在|死于|惨死/
+/** 写没写「死了」：「险些丧命」这类没死成的说法不算 */
+const writesDeath = (text: string) => DEATH.test(text.replace(/(险些|几乎|差点|差一点)[^，。！？]{0,4}?(身亡|身死|毙命|丧命|丧生|殒命|死)/g, ''))
+
+const PLAYER_LOST = /你被[^，。！？]{0,8}(打倒|击倒|击败|打败|放倒)|你(落败|不敌|败下阵|败了|倒地)/
+const PLAYER_WON = /(你|你们|二人)(得胜|取胜|胜了|赢了|大胜|占了上风)/
+
+/** 指对方的几种说法（含姓名） */
+const themOf = (name: string) => `(他|她|对方|此人${name ? `|${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` : ''})`
+
+function matchIssues<T extends Record<string, string>>(prefix: string, lines: T, bad: [keyof T & string, RegExp, string][]): Issue[] {
+  return bad.filter(([k, re]) => re.test(lines[k]!)).map(([field, , message]) => ({ field, message: `${prefix}.${field} ${message}` }))
+}
+
+/** 胜负、生死写反的粗查：各结局里不该出现的说法 */
+function fightIssues(lines: z.infer<typeof fightLinesSchema>, m: Meeting): Issue[] {
+  const them = themOf(m.person.name)
+  const watchWin = m.fight?.watchWin ?? false
+  const watchDeath = !watchWin && (m.fight?.watchDeath ?? false)
+  const personLost = new RegExp(`${them}(落败|不敌|败下阵|败了|倒下|倒地|被[^，。！？]{0,6}(打倒|击倒|击败|打败))`)
+  const personWon = new RegExp(`${them}(得胜|取胜|胜了|赢了|占了上风|击败|打倒|击倒|打败)`)
+  const issues = matchIssues('lines', lines, [
+    ['helpWin', PLAYER_LOST, '是你们打赢了，不能写你落败'],
+    ['helpFail', PLAYER_WON, '是没打赢，不能写你们得胜'],
+    ['betrayWin', PLAYER_LOST, '是你打赢了，不能写你落败'],
+    ['betrayFail', new RegExp(`被你(打倒|击倒|击败|打败)|${them}(倒地|落败|败下阵)`), '是你没打赢，不能写对方被你打倒'],
     ['watch', watchWin ? personLost : personWon, watchWin ? '旁观的结果是对方打赢了，不能写成落败' : '旁观的结果是对方落败了，不能写成打赢'],
-  ]
-  return bad.filter(([k, re]) => re.test(lines[k])).map(([field, , message]) => ({ field, message: `lines.${field} ${message}` }))
+  ])
+  if (writesDeath(lines.watch) !== watchDeath) {
+    issues.push({
+      field: 'watch',
+      message: watchDeath ? 'lines.watch 对方这次当场身亡，必须写明' : 'lines.watch 这次没有人死，不能写身亡',
+    })
+  }
+  if (writesDeath(lines.spare)) issues.push({ field: 'spare', message: 'lines.spare 是放走对方，不能写身亡' })
+  if (m.kind === 'clash') {
+    const meet = /结识|报上了?(姓名|名号)|请教[^，。！？]{0,4}(名号|姓名|高姓大名)/
+    for (const [field, text] of Object.entries(lines)) {
+      if (meet.test(text)) issues.push({ field, message: `lines.${field} 两人本就认识，不要写结识或通报姓名` })
+    }
+  }
+  return issues
+}
+
+function feudIssues(feud: FeudLines, name: string): Issue[] {
+  const them = themOf(name)
+  const playerWins = new RegExp(`${PLAYER_WON.source}|被你[^，。！？]{0,4}(打倒|击倒|击败|打败|放倒)|${them}(倒地|落败|败下阵)`)
+  const issues = matchIssues('feud', { ...feud }, [
+    ['win', PLAYER_LOST, '是你打赢了，不能写你落败'],
+    ['lose', playerWins, '是你落败了，不能写你得胜'],
+    ['escape', playerWins, '是你脱身离去，不能写你得胜'],
+  ])
+  for (const field of ['win', 'spare'] as const) {
+    if (writesDeath(feud[field])) issues.push({ field, message: `feud.${field} 这时对方还活着，不能写身亡` })
+  }
+  return issues
 }
 
 /** 把输出里的全部文字连同路径摊平 */
@@ -202,15 +324,21 @@ function allTexts(v: unknown, path: (string | number)[] = []): { path: (string |
 
 /** 按这场相遇的种类约束 AI 输出：必填字段、代词与性别一致、生人不重名、交战胜负不写反 */
 export function meetingSchemaFor(game: GameState, m: Meeting): z.ZodType {
-  const shape =
-    m.kind === 'reunion'
-      ? reunionTextSchema
-      : z.object({
-          ...commonShape,
-          ...personShape,
-          ...(m.kind === 'choice' ? { choice: choiceSchema } : {}),
-          ...(m.kind === 'fight' ? { lines: fightLinesSchema } : {}),
-        })
+  const known = isKnown(m.kind)
+  const shape = !known
+    ? z.object({
+        ...commonShape,
+        ...personShape,
+        ...(m.kind === 'choice' ? { choice: choiceSchema } : {}),
+        ...(m.kind === 'fight' ? { lines: fightLinesSchema } : {}),
+      })
+    : z.object({
+        ...commonShape,
+        ...(m.kind === 'reunion' ? { change: textField(80) } : {}),
+        ...(m.kind === 'gift' ? { gift: giftSchema } : {}),
+        ...(m.kind === 'clash' ? { lines: clashLinesSchema } : {}),
+        ...(m.kind === 'provoke' || m.kind === 'ambush' ? { feud: feudLinesSchema } : {}),
+      })
   const social = (game as GameState & { social?: SocialState }).social
   return (shape as z.ZodType<MeetingOutput>).superRefine((v, ctx) => {
     for (const { path, text } of allTexts(v)) {
@@ -218,15 +346,19 @@ export function meetingSchemaFor(game: GameState, m: Meeting): z.ZodType {
         ctx.addIssue({ code: 'custom', path, message: `对方是${m.person.female ? '女' : '男'}性，指代对方只能用「${pronounOf(m.person.female)}」` })
       }
     }
-    if (m.kind !== 'reunion' && v.name) {
+    if (!known && v.name) {
       if (isRecentName(v.name, game.recent?.characters) || isRecentName(v.name, social?.people.map((p) => p.name))) {
         ctx.addIssue({ code: 'custom', path: ['name'], message: recentClashMessage('characters', v.name) })
       }
     }
-    if (m.kind === 'fight' && v.lines) {
-      for (const issue of outcomeIssues(v.lines, m.fight?.watchWin ?? false)) {
-        ctx.addIssue({ code: 'custom', path: ['lines', issue.field], message: issue.message })
-      }
+    if (m.kind === 'gift' && v.gift && isRecentName(v.gift.name, game.recent?.items)) {
+      ctx.addIssue({ code: 'custom', path: ['gift', 'name'], message: recentClashMessage('items', v.gift.name) })
+    }
+    if ((m.kind === 'fight' || m.kind === 'clash') && v.lines) {
+      for (const issue of fightIssues(v.lines, m)) ctx.addIssue({ code: 'custom', path: ['lines', issue.field], message: issue.message })
+    }
+    if ((m.kind === 'provoke' || m.kind === 'ambush') && v.feud) {
+      for (const issue of feudIssues(v.feud, m.person.name)) ctx.addIssue({ code: 'custom', path: ['feud', issue.field], message: issue.message })
     }
   })
 }
@@ -235,7 +367,14 @@ export function meetingSchemaFor(game: GameState, m: Meeting): z.ZodType {
 export function applyMeetingText(m: Meeting, output: unknown): Meeting {
   const v = output as MeetingOutput
   const text: MeetingText = { scene: v.scene, mood: v.mood, narration: v.narration }
-  if (m.kind === 'reunion') return { ...m, text: { ...text, change: v.change }, source: 'ai' }
+  if (isKnown(m.kind)) {
+    // 熟人身份不动，只换文字
+    if (m.kind === 'reunion') text.change = v.change
+    if (m.kind === 'gift') text.gift = v.gift
+    if (m.kind === 'clash') text.lines = v.lines
+    if (m.kind === 'provoke' || m.kind === 'ambush') text.feud = v.feud
+    return { ...m, text, source: 'ai' }
+  }
   if (m.kind === 'choice' && v.choice) text.choice = v.choice
   if (m.kind === 'fight' && v.lines) text.lines = v.lines
   const person: Person = {
@@ -251,8 +390,40 @@ export function applyMeetingText(m: Meeting, output: unknown): Meeting {
 
 // ---- 提示词变量 ----
 
-export function meetingPromptFile(m: Meeting): 'stranger.md' | 'reunion.md' {
-  return m.kind === 'reunion' ? 'reunion.md' : 'stranger.md'
+/** 这次相遇用哪份提示词。买卖与置换（trade）的文字不调这里的 AI，返回值不会用到 */
+export function meetingPromptFile(m: Meeting): 'stranger.md' | 'reunion.md' | 'clash.md' | 'feud.md' {
+  if (!isKnown(m.kind)) return 'stranger.md'
+  if (m.kind === 'clash') return 'clash.md'
+  return m.kind === 'provoke' || m.kind === 'ambush' ? 'feud.md' : 'reunion.md'
+}
+
+/** 熟人相遇时「本场要写什么」（拼进 reunion.md / clash.md / feud.md） */
+function knownFieldsText(game: GameState, m: Meeting): string {
+  const ta = pronounOf(m.person.female)
+  if (m.kind === 'discuss') {
+    return '这次是论道：写 scene、mood、narration。narration 写两人坐而论道、主角有所感悟，不写具体招式功法的传授。不写 change、gift；不让对方当场赠送或动手。'
+  }
+  if (m.kind === 'gift' && m.gift) {
+    const d = describePendingItem(m.gift)
+    return [
+      `这次${ta}要送主角一件东西：写 scene、mood、narration、gift。narration 写叙话并把东西交到主角手上。不写 change。`,
+      `所赠之物：品级 ${d.grade}，类别 ${d.category}，效果 ${d.effect}，出自${originPromptText(game, m.gift.grade)}。`,
+      'gift.name 十个字以内、不要书名号，不和「近来写过的」物品同名；gift.kind 两到四个字；gift.description 一句话写清外观和用途，必须符合上面的品级、类别和效果，不写数值。赠与只限这一件。',
+    ].join('\n')
+  }
+  if (m.kind === 'clash') {
+    const standing = { friend: '你们是好友', plain: '你们交情平平', foe: '你们是仇人，对方见到你并不情愿' }[standingOf(m.person.favor)]
+    const foe = m.fight ? `交手的另一方是${formatRealm(m.fight.foeRealm)}。` : ''
+    const result = m.fight?.watchWin
+      ? `${ta}打赢了，对手败走`
+      : m.fight?.watchDeath
+        ? `${ta}落败，当场身亡，lines.watch 必须明白写出${ta}身死`
+        : `${ta}输了，负伤逃走，没有死`
+    return `${standing}。${foe}lines.watch 的结果已经定了：${result}。`
+  }
+  if (m.kind === 'provoke') return '这次是对方当面挑衅：写 scene、mood、narration、feud。narration 写对方拦住你、出言相逼、即将动手的情形。'
+  if (m.kind === 'ambush') return '这次是对方暗中偷袭：写 scene、mood、narration、feud。narration 写对方骤然发难、你刚刚避过第一击的情形。'
+  return '这次是叙旧：写 scene、mood、narration、change。narration 写认出彼此和叙旧；change 一句话写对方这些年身上的变化，要和境界变化一致（没有突破就不要写突破）。不写 gift；不让对方当场赠送或动手。'
 }
 
 /** 好感换成给提示词的态度描述（不含数字，不给玩家看） */
@@ -327,7 +498,8 @@ function fieldsText(m: Meeting): string {
 export function meetingPromptVars(game: GameState, m: Meeting): Record<string, string> {
   const player = REALMS.find((r) => r.id === m.playerRealmId)
   const scale = MAP_SCALES[Math.min(mapTierOf(orderOf(m.playerRealmId)), MAP_SCALES.length - 1)]!
-  const otherRealm = m.kind === 'reunion' ? m.reunion?.realmNow ?? m.person.realm : m.person.realm
+  const known = isKnown(m.kind)
+  const otherRealm = known ? m.reunion?.realmNow ?? m.person.realm : m.person.realm
   const common: Record<string, string> = {
     playerRealm: formatRealm(game.realm),
     realmDescription: player?.description ?? '',
@@ -342,9 +514,9 @@ export function meetingPromptVars(game: GameState, m: Meeting): Record<string, s
     pronoun: pronounOf(m.person.female),
     talentHint: TALENT_HINTS[m.person.talent],
     ageHint: ageImpression(game, m.person),
-    recent: recentPromptText(game.recent, m.kind === 'reunion' ? ['scenes'] : ['scenes', 'characters']),
+    recent: recentPromptText(game.recent, !known ? ['scenes', 'characters'] : m.kind === 'gift' ? ['scenes', 'items'] : ['scenes']),
   }
-  if (m.kind !== 'reunion') return { ...common, fields: fieldsText(m) }
+  if (!known) return { ...common, fields: fieldsText(m) }
   const p = m.person
   return {
     ...common,
@@ -357,5 +529,6 @@ export function meetingPromptVars(game: GameState, m: Meeting): Record<string, s
     years: yearsText(m.reunion?.years ?? 0),
     realmChange: realmChangeText(m.reunion?.realmBefore ?? p.seen.realm, otherRealm),
     deeds: p.deeds.map((d) => d.text).join('；') || '（没有）',
+    fields: knownFieldsText(game, m),
   }
 }

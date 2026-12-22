@@ -160,7 +160,7 @@ export const NODES: ModuleNode[] = [
     name: '交际',
     layer: 'event',
     status: 'done',
-    desc: '一期已实现：生人相遇四档（抉择 / 擦肩 / 点头 / 正与人交战）、熟人重逢叙旧、死讯、人脉面板，好感隐藏。二期规格已定、未实现：论道、赠与、置换和买卖、仇人、同行。',
+    desc: '生人相遇四档（抉择 / 擦肩 / 点头 / 正与人交战）；熟人叙旧、论道、赠与、买卖与置换、交战、仇人挑衅与偷袭；邀人同行、死讯、人脉面板，好感隐藏。',
     engine: 'modules/social/',
     web: 'social/、panels/PeoplePanel.tsx、events/social.ts',
     path: ['social'],
@@ -264,7 +264,7 @@ export const NODES: ModuleNode[] = [
 
   // ---- 子项：交易二期（规格已定，不在事件表里，没有概率） ----
   { id: 'market', name: '市集', layer: 'sub', status: 'spec', desc: '随机市集，多个摊位可逛。规格已定，未实现。', engine: '—', web: '—' },
-  { id: 'acquaint', name: '熟人买卖', layer: 'sub', status: 'spec', desc: '与已结识的人物买卖或置换，依赖交际。结算方式、买卖价、置换判定公式已写（trade/acquaintance.ts），未接入。', engine: 'modules/trade/acquaintance.ts', web: '—' },
+  { id: 'acquaint', name: '熟人买卖', layer: 'sub', status: 'done', desc: '与已结识的人物买卖或置换，从交际的熟人相遇进入：钱或物 / 只能物两种结算，部分场次可讨价，不能抢夺。', engine: 'modules/trade/acquaintance.ts', web: 'trade/' },
   { id: 'ransom', name: '败敌赎命', layer: 'sub', status: 'spec', desc: '战胜敌人后对方出钱买命。规格已定，未实现。', engine: '—', web: '—' },
   { id: 'auction', name: '拍卖会', layer: 'sub', status: 'spec', desc: '竞价拍卖稀有物品。规格已定，未实现。', engine: '—', web: '—' },
   { id: 'ambush', name: '截杀', layer: 'sub', status: 'spec', desc: '路遇截杀的交易契机，走战斗。规格已定，未实现。', engine: '—', web: '—' },
@@ -369,12 +369,10 @@ export const LINKS: ModuleLink[] = [
   // ---- 规划中：规格已定、还没实现 ----
   { source: 'trade1', target: 'trade2', kind: 'planned', note: '交易二期在一期之上扩展七种契机' },
   { source: 'trade2', target: 'market', kind: 'planned', note: '二期契机' },
-  { source: 'trade2', target: 'acquaint', kind: 'planned', note: '二期契机' },
+  { source: 'trade1', target: 'acquaint', kind: 'flow', note: '熟人买卖' },
   { source: 'trade2', target: 'ransom', kind: 'planned', note: '二期契机' },
   { source: 'trade2', target: 'auction', kind: 'planned', note: '二期契机' },
   { source: 'trade2', target: 'ambush', kind: 'planned', note: '二期契机' },
-  { source: 'social', target: 'item', kind: 'planned', note: '赠与' },
-  { source: 'social', target: 'trade1', kind: 'planned', note: '置换' },
 
   // ---- 影响：按 docs/modules.md「模块之间的影响」 ----
   { source: 'travel', target: 'time', kind: 'effect', note: '游历花时间' },
@@ -383,7 +381,11 @@ export const LINKS: ModuleLink[] = [
   { source: 'fortune', target: 'realm', kind: 'effect', note: '修为、突破加成、战力；扣运' },
   { source: 'fortune', target: 'item', kind: 'effect', note: '拾得物品' },
   { source: 'fortune', target: 'technique', kind: 'effect', note: '功法感悟' },
-  { source: 'social', target: 'combat', kind: 'effect', note: '相助 / 落井下石走战斗；同行与偷袭待二期' },
+  { source: 'social', target: 'combat', kind: 'effect', note: '相助 / 落井下石 / 挑衅 / 偷袭走战斗；同行者并肩作战' },
+  { source: 'social', target: 'acquaint', kind: 'effect', note: '熟人相遇进入买卖与置换' },
+  { source: 'social', target: 'item', kind: 'effect', note: '熟人赠与' },
+  { source: 'social', target: 'realm', kind: 'effect', note: '论道得修为；绕开挑衅扣运' },
+  { source: 'trade1', target: 'social', kind: 'effect', note: '被抢后放走的行商成仇人' },
   { source: 'combat', target: 'realm', kind: 'effect', note: '战力定胜率、修为奖惩；逃跑扣运' },
   { source: 'combat', target: 'item', kind: 'effect', note: '战利品；法宝触发' },
   { source: 'combat', target: 'time', kind: 'effect', note: '养伤花时间' },

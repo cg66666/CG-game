@@ -3,19 +3,19 @@
 规则由作者定；标【草稿】的数值由 Claude 拟定，作者可改，集中放在 `packages/engine/src/modules/social/data.ts` 的 `SOCIAL`。
 代码管概率、好感、境界、生死和胜负；AI 只写姓名、身份、性格、外貌、场景和台词，不出数值。
 
-## 一期范围
+## 范围
 
-人脉存档、生人相遇四档、熟人重逢只做「叙旧」、死讯、人脉面板、开发模式支持。
-**一期不做**（二期）：论道、赠与、置换和买卖、仇人挑衅与偷袭、熟人与人交战、邀人同行、被抢后放走的行商进人脉。不要顺手实现。
+一期（2026-12-22 完成）：人脉存档、生人相遇四档、叙旧、死讯、人脉面板、开发模式支持。
+二期（2026-12-22 完成）：论道、赠与、熟人买卖与置换、熟人正与人交战、仇人挑衅与偷袭、邀人同行、被抢后放走的行商成仇人。
 
 ## 规则
 
 ### 遇到谁
 1. 游历或赶路掷到「交际」时，先把人脉里所有活人推演到今年（见「推演」）。
-2. 活着、绑定地域包含事发地点的熟人各掷一次：`5% + |好感| × 0.25%`，最多 20%。掷中多人时取 |好感| 最大的，进入「叙旧」。
+2. 活着、绑定地域包含事发地点的熟人各掷一次：`5% + |好感| × 0.25%`，最多 20%。掷中多人时取 |好感| 最大的，按「熟人相遇」定内容。正在同行的人不参与。
 3. 都没掷中就是生人，按内容表抽四档（作者 2026-12-22 定）：策略选择 `choice` 10%、擦肩而过 `pass` 40%、点头之交 `nod` 40%、正与人交战 `fight` 10%。
 
-所有档都先出事件卡，可以绕道，绕道不扣运、不留记录。整个交际不花时间、不扣运（战斗按战斗规则结算）。
+除仇人偷袭外都先出事件卡，可以绕道；绕道不扣运、不留记录，只有绕开仇人挑衅要扣运。整个交际不花时间（战斗按战斗规则结算）。
 
 ### 人物骨架【草稿】
 - 境界：同大境界 70%；低一个大境界 15%；高一个大境界 15%。高、低都跳过过渡境界；没有更低 / 更高的就取同境界。小境界在该大境界里均匀随机，修为取该小境界所需的 0–90%。
@@ -40,8 +40,46 @@
 - 落井下石：对手就是此人，战力按 70%，不带战利品。打赢可「斩杀」（不记入）或「放走」（好感 −20，记入）；没打赢则好感 −20，记入。
 - 战斗没打起来或被取消：各自散去，不记入。
 
-### 叙旧
-好感 +1，更新「最后一次见到」的年份和境界，记一条往来（对方这些年的变化）。
+### 熟人相遇（作者 2026-12-03 定，标【草稿】的除外）
+按顺序判定，前面的中了就不看后面的：
+
+| 顺序 | 内容 id | 条件与概率 | 结果 |
+| --- | --- | --- | --- |
+| 1 | `clash` 正与人交战 | 任何熟人，10% | 见下 |
+| 2 | `provoke` 挑衅 / `ambush` 偷袭 | 好感 ≤ −60 必为其一；60% 挑衅、40% 偷袭【草稿】 | 见下 |
+| 3 | `discuss` 论道 | 好感 ≥ 80，5% | 得到当前小境界所需修为的 30%（外部修为） |
+| 4 | `gift` 赠与 | 好感 ≥ 40，3% + (好感 − 40) × 0.2%，最多 10% | 得到一件物品，品级是对方当前大境界，走现有物品生成 |
+| 5 | `trade` 买卖与置换 | 好感 ≥ 20，25% | 见「熟人买卖」 |
+| 6 | `reunion` 叙旧 | 其余（含好感在 −60 到 0 之间的） | 好感 +1 |
+
+- 除叙旧外，论道、赠与、买卖本身不改好感。
+- 每次相遇都更新「最后一次见到」的年份和境界，并记一条往来。
+
+**正与人交战**：交手的另一方和旁观的胜负与生人的规则相同。好感按好友（≥ 20）/ 一般 / 仇人（≤ −60）变化：
+- 相助：+10 / +15 / +40，不论打没打赢【草稿：没打赢也加】。
+- 旁观：−5 / 0 / 0；他输了时有 30% 当场身亡（主角亲眼所见，直接标已故）。
+- 落井下石：他的战力按 70%，不带战利品。打赢可斩杀（直接标已故）或放走；放走、没打赢都是 −60 / −30 / −10。
+
+**挑衅与偷袭**：对手就是此人，战力不打折，不带战利品【草稿】，修为奖惩照常。
+- 挑衅出事件卡，可以绕道，绕道扣运 5【草稿】，卡上写明；偷袭不可避，直接开打。
+- 打赢可斩杀（直接标已故）或放过（好感 +20）；落败、脱身不改好感【草稿】。
+
+### 熟人买卖（作者 2026-12-10 定，数值在 `trade/acquaintance.ts`）
+- 对方拿出 2–3 件货【草稿】，品级是对方当前大境界。
+- 每场随机一种结算方式：「钱或物」（付钱、置换都行，也收你的东西）或「只能物」（只能置换，不买你的东西）。
+- 买价、卖价、置换判定用现成的公式；每件货最多提议置换 3 次【草稿】，一次最多拿 3 件去换。
+- 33% 的场次可以讨价；讨价选到败招时好感 −3。讨价的倍数同样作用于置换的要价。
+- 不能抢夺。
+
+### 同行
+- 好感 ≥ 60 可邀，最多 2 人。熟人相遇收场时（对方还活着、没动手为敌、名额未满）出「邀其同行」和「就此别过」【草稿：在这里邀】；对方必定答应。
+- 主角的每一场战斗，己方战力都加上 0.7 × 同行者战力之和，境界压制取己方最有利的一人；与「相助」可以叠加。
+- 每次游历 / 赶路结束时，每人按 20% × (1 − 好感/100) 自行离开，最低 2%。
+- 人脉面板里标「同行」，可以「道别」。同行者照常推演修为和寿元，途中身故直接告知并标已故。
+- 同行者不会再作为熟人被遇到。
+
+### 被抢的行商
+抢夺行商得胜后放走，或抢夺时没打赢而脱身，对方记入人脉，好感 −80，姓名用当时的称呼。斩杀、落败、黑吃黑不记入。
 
 ### 推演（惰性补算）【草稿】
 只在需要时把一个人从 `updatedYear` 推到今年：
@@ -57,7 +95,7 @@
 死后玩家不会立刻知道，面板照常显示。每次游历 / 赶路结束时，对每个已死未知、绑定地域包含当前地点的人掷 30%，掷中就追加一条系统消息并标记已知。
 
 ### 面板
-显示姓名、身份、性格、外貌、最后一次见到时的境界与年份、相遇地、往来记录，已知死讯的标「已故」。
+显示姓名、身份、性格、外貌、最后一次见到时的境界与年份、相遇地、往来记录，已知死讯的标「已故」，同行中的标「同行」并可道别。
 **不显示**好感数值、好友 / 仇人之类的标签、天资、推演后的真实境界。开发模式的面板可以看和改这些。
 
 ## 接口约定
@@ -79,13 +117,19 @@ patchPerson(game: GameState, id: string, patch: Partial<Person>): GameState  // 
 
 // events.ts：交际的引擎侧入口，接到 ENGINE_EVENT_HANDLERS.social
 // SocialEvent = TravelEventBase & { type: 'social'; omen: string; personId?: string }
-// path 是 ['stranger', StrangerKind] 或 ['acquaintance']（此时 personId 必有）
+// path 是 ['stranger', StrangerKind] 或 ['acquaintance', AcquaintanceKind]（此时 personId 必有）
 
 // meeting.ts
 createMeeting(game: GameState, event: SocialEvent): { game: GameState; meeting: Meeting }  // 文字先用离线文案
 rememberMeeting(game: GameState, m: Meeting): GameState                                     // 场景、人名写进去重缓存
 settleNod(game, m): ActionResult
 settleReunion(game, m): ActionResult
+settleDiscuss(game, m): ActionResult
+settleGift(game, m): ActionResult                                // 物品放进行囊
+settleTrade(game, m, traded: boolean): ActionResult              // 买卖结束后调用，只更新见面记录和往来
+settleWatch(game, m): ActionResult                               // 旁观；生人什么也不发生，熟人改好感、可能身亡
+planFeud(game, m): { game: GameState; plan: BattlePlan }         // 挑衅 / 偷袭；对手用 betrayOpponent(m)
+settleFeud(game, m, outcome: BattleOutcome, fate?: 'kill' | 'spare'): ActionResult   // 打赢必须给 fate
 settleChoice(game, m, rating: MeetRating): ActionResult & { rating: MeetRating; joined: boolean }  // rating 是提档后的
 fightPreview(game, m): { help: string; betray: string }          // 两个按钮旁的实力对比，一句话
 planHelp(game, m): { game: GameState; plan: BattlePlan }
@@ -96,11 +140,43 @@ settleBetray(game, m, outcome: BattleOutcome, fate?: 'kill' | 'spare'): ActionRe
 
 // texts.ts
 offlineMeetingText(m: Omit<Meeting, 'text' | 'source'>, rng: number): { person: Person; text: MeetingText; rng: number }  // 生人连姓名、身份等一起填
-meetingPromptFile(m: Meeting): 'stranger.md' | 'reunion.md'
+meetingPromptFile(m: Meeting): string   // stranger.md；reunion.md（叙旧、论道、赠与）；clash.md；feud.md（挑衅、偷袭）；trade 不调这里的 AI
 meetingPromptVars(game: GameState, m: Meeting): Record<string, string>
 meetingSchemaFor(game: GameState, m: Meeting): ZodType        // 按 kind 决定哪些字段必填
 applyMeetingText(m: Meeting, output: unknown): Meeting        // source 变成 'ai'
 attitudeText(favor: number): string                           // 只给提示词用的态度描述，不含数字
+```
+
+二期新增（fightPreview / planHelp / planBetray / settleHelp / settleBetray 对 fight 和 clash 都适用，按 `m.person.id` 是否为空区分生人和熟人）：
+
+```ts
+// companions.ts（只依赖 realm、data、types：战斗模块要引用它，不能引用 map / events / combat）
+companionsOf(game: GameState): Person[]                // 活着的同行者
+companionAllies(game: GameState): BattleAlly[]         // 每人的战力已乘 0.7
+
+// people.ts
+canInvite(game: GameState, id: string): boolean        // 好感、名额、在世、未同行
+inviteCompanion(game: GameState, id: string): ActionResult
+dismissCompanion(game: GameState, id: string): ActionResult
+finishJourney(game: GameState): ActionResult           // 游历 / 赶路收尾：推演 → 同行者身故或离开 → hearDeaths；前端改调它
+addFoe(game: GameState, seed: FoeSeed, deed: string): ActionResult   // 被抢的行商等，好感 −80
+
+// events.ts
+// SocialEvent 加 avoidLuckCost?: number（只有挑衅有）
+avoidSocialEvent(game: GameState, event: SocialEvent): ActionResult  // 绕道时调用：有代价就扣运并给一条系统提示
+
+// combat：BattlePlan.ally 改成 allies?: BattleAlly[]；planBattle 自动并入 companionAllies(game)，options.ally 不变
+
+// trade（TradeWho 加 'friend'，TradeEncounter 加 friend?: FriendDeal）
+interface FriendDeal { personId: string; favor: number; payMode: AcquaintancePayMode; swapTries: Record<string, number> }
+createFriendEncounter(game: GameState, person: Person, overrides?: { haggle?: boolean | null }): { game: GameState; encounter: TradeEncounter }
+friendPromptVars(game: GameState, enc: TradeEncounter, attitude: string): Record<string, string>   // friend.md
+checkSwap(game, enc, goodId: string, itemIds: string[]): { ok: true } | { ok: false; reason: string }
+swapGood(game, enc, goodId: string, itemIds: string[]): { game: GameState; encounter: TradeEncounter; verdict: SwapVerdict; events: GameEvent[] }
+merchantFoe(game: GameState, enc: TradeEncounter): FoeSeed    // 抢夺开打前调用（境界按当时的主角算）
+
+// 前端 trade/flow.ts：熟人买卖的入口，由 social/flow.ts 调用，离开后才返回
+runFriendTrade(personId: string): Promise<{ traded: boolean }>
 ```
 
 前端：流程在 `apps/web/src/social/flow.ts`，面板在 `apps/web/src/social/SocialPanel.tsx`（行动区）和 `apps/web/src/panels/PeoplePanel.tsx`（人脉），写法对照 `trade/`。

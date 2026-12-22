@@ -1,19 +1,43 @@
 // 人脉：结识过的人。只显示玩家知道的事——好感、好友 / 仇人之类的标签、天资、推演后的真实境界一律不显示，
-// 排序和样式也只看最后见到的年份与是否已听说死讯（见 docs/social.md「面板」）。
+// 排序和样式也只看是否同行、最后见到的年份与是否已听说死讯（见 docs/social.md「面板」）。
 import { formatRealm, type Person } from '@cg-game/engine'
 import { formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
+import { socialDismiss } from '../social/flow'
 
 const TAG = 'rounded-sm border px-1.5 py-0.5 text-xs tracking-widest'
 
 const knownDead = (p: Person) => p.death !== undefined && p.deathKnown === true
 
+/** 正在同行（同行者身故会由引擎当场告知，这里只认活着的） */
+const isCompanion = (p: Person) => p.companionSince !== undefined && p.death === undefined
+
 /** 编号里的序号：同年见到的按结识先后排（不让别的字段影响顺序） */
 const serial = (p: Person) => Number(p.id.replace(/\D+/g, '')) || 0
 
-/** 最后见到的年份从近到远；已听说死讯的排在最后 */
+/** 同行的排最前，已听说死讯的排最后，其余按最后见到的年份从近到远 */
 function sortPeople(people: readonly Person[]): Person[] {
-  return [...people].sort((a, b) => Number(knownDead(a)) - Number(knownDead(b)) || b.seen.year - a.seen.year || serial(b) - serial(a))
+  return [...people].sort(
+    (a, b) =>
+      Number(isCompanion(b)) - Number(isCompanion(a)) || Number(knownDead(a)) - Number(knownDead(b)) || b.seen.year - a.seen.year || serial(b) - serial(a),
+  )
+}
+
+/** 「道别」：战斗、交易、交际、待选事件时（以及坐化后）置灰 */
+function DismissButton({ person }: { person: Person }) {
+  const disabled = useGameStore((s) => s.combat !== null || s.trade !== null || s.social !== null || s.pendingEvent !== null || s.game.status === 'dead')
+  return (
+    <button
+      type="button"
+      className="mt-2 min-h-11 rounded-sm border border-line px-4 text-xs tracking-widest text-ink-soft hover:bg-line/50 focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+      disabled={disabled}
+      aria-label={`与${person.name}道别`}
+      onClick={() => socialDismiss(person.id)}
+      data-testid="person-dismiss"
+    >
+      道别
+    </button>
+  )
 }
 
 function PersonCard({ person }: { person: Person }) {
@@ -23,6 +47,7 @@ function PersonCard({ person }: { person: Person }) {
         <span className="font-serif-cn text-base tracking-widest">{person.name}</span>
         <span className="text-xs text-ink-soft">{person.title}</span>
         {knownDead(person) && <span className={`${TAG} border-line text-ink-soft`}>已故</span>}
+        {isCompanion(person) && <span className={`${TAG} border-gold/60 text-gold`}>同行</span>}
       </div>
       <p className="m-0 mt-1 text-xs leading-relaxed text-ink-soft">{person.personality}</p>
       <p className="m-0 mt-1 text-xs leading-relaxed text-ink-soft">{person.look}</p>
@@ -49,11 +74,12 @@ function PersonCard({ person }: { person: Person }) {
           </ul>
         </details>
       )}
+      {isCompanion(person) && <DismissButton person={person} />}
     </li>
   )
 }
 
-/** 人脉：按最后见到的年份从近到远列出结识过的人 */
+/** 人脉：列出结识过的人，同行的排在最前 */
 export function PeoplePanel() {
   const people = useGameStore((s) => s.game.social.people)
   if (people.length === 0) {

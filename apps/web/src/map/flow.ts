@@ -7,6 +7,7 @@ import {
   MAP_GEN,
   applyDetails,
   applyTask,
+  avoidSocialEvent,
   detailKey,
   detailNotices,
   detailTasks,
@@ -14,8 +15,8 @@ import {
   eventTitle,
   resolveEventContent,
   currentLocation,
+  finishJourney,
   geoMapOf,
-  hearDeaths,
   mapSchemaFor,
   mapTasks,
   parsePrompt,
@@ -343,13 +344,13 @@ export function canTravelNow(s: ReturnType<typeof useGameStore.getState>): boole
 }
 
 /**
- * 一次游历 / 赶路收尾：听听有没有熟人的死讯（引擎 hearDeaths）。
+ * 一次游历 / 赶路收尾（引擎 finishJourney）：熟人推演、同行者身故或离开、听听有没有死讯。
  * 没遇事时立刻调；遇事时等事件处理完（或绕道之后）调。坐化了、没有地图、中途开了新游戏时不调。
  */
 function endJourney(seed: string): void {
   const { game } = store()
   if (game.seed !== seed || game.status === 'dead' || !game.map) return
-  store().commitResult(hearDeaths(game))
+  store().commitResult(finishJourney(game))
 }
 
 /** 前往任意一个最低一级的地点：移动（按距离花年数，得保底经验）→ 掷事件 → 无事 / 事件卡 / 直接开打 */
@@ -440,7 +441,8 @@ export async function acceptEvent(): Promise<void> {
   const ev = store().pendingEvent
   if (!ev) return
   store().setPendingEvent(null)
-  store().appendEntry('action', '前去一探')
+  // 带绕道代价的事件（仇人挑衅）按钮写的是「应战」
+  store().appendEntry('action', ev.type === 'social' && ev.avoidLuckCost ? '应战' : '前去一探')
   await runEventToEnd(ev)
 }
 
@@ -461,5 +463,7 @@ export function avoidEvent(): void {
         ? `你不为所动，转身离去，这次游历就到此为止，停在${name}。`
         : `你不为所动，继续赶路，平安抵达${name}。`,
   )
+  // 绕开仇人挑衅要扣运（其余交际绕道没有代价）
+  if (ev.type === 'social') store().commitResult(avoidSocialEvent(store().game, ev))
   endJourney(store().game.seed)
 }

@@ -1,30 +1,42 @@
-// 交际流程（第一期：游历「交际」事件，生人相遇四档与熟人叙旧，规则见 docs/social.md）。
-// 掷出这次相遇（引擎 createMeeting，文字先用离线文案）→ AI 写文字（失败沿用离线文案）→ 写开场叙事 →
-// 擦肩而过 / 点头之交 / 叙旧当场结束；抉择与撞见交战等玩家选，结束后这次游历才算完。
-// 好感、境界、生死全由引擎算，这里只管调用 AI、更新界面状态和往叙事里追加条目。交际不耗时（战斗按战斗规则结算）。
+// 交际流程（游历「交际」事件：生人相遇四档与熟人的各种内容，规则见 docs/social.md）。
+// 掷出这次相遇（引擎 createMeeting，文字先用离线文案）→ AI 写文字（失败沿用离线文案）→ 写开场叙事 → 按内容分流：
+// 擦肩而过 / 点头之交当场结束；叙旧 / 论道 / 赠与当场结算；抉择与正与人交战等玩家选；仇人挑衅 / 偷袭直接开打；
+// 熟人买卖不调这里的 AI，转给交易流程。没动手为敌的熟人内容收场时，能邀同行就先问一句。
+// 结束后这次游历才算完。好感、境界、生死全由引擎算，这里只管调用 AI、更新界面状态和往叙事里追加条目。
+// 交际不耗时（战斗按战斗规则结算）。
 import {
   RATING_LABELS,
   SOCIAL,
   applyMeetingText,
   betrayOpponent,
+  canInvite,
   createMeeting,
+  dismissCompanion,
+  inviteCompanion,
   meetingPromptFile,
   meetingPromptVars,
   meetingSchemaFor,
   parsePrompt,
   planBetray,
+  planFeud,
   planHelp,
   rememberMeeting,
   renderPrompt,
   settleBetray,
   settleChoice,
+  settleDiscuss,
+  settleFeud,
+  settleGift,
   settleHelp,
   settleNod,
   settleReunion,
+  settleTrade,
+  settleWatch,
   type ActionResult,
   type BattleOutcome,
   type GameState,
   type Meeting,
+  type MeetingKind,
   type MeetRating,
   type SocialEvent,
 } from '@cg-game/engine'
@@ -33,6 +45,7 @@ import { startBattle, type KnownOpponent } from '../combat/flow'
 import { useGameStore, type SocialUi } from '../game/store'
 import { checkReady, getLlmClient } from '../llm'
 import { promptFiles } from '../prompts/files'
+import { runFriendTrade } from '../trade/flow'
 
 const store = () => useGameStore.getState()
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -40,6 +53,23 @@ const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e)
 let seq = 0
 
 // ---- 提示词与 AI 调用 ----
+
+/** 调用日志里的标签 */
+function meetingLabel(kind: MeetingKind): string {
+  switch (kind) {
+    case 'reunion':
+    case 'discuss':
+    case 'gift':
+      return 'social:reunion'
+    case 'clash':
+      return 'social:clash'
+    case 'provoke':
+    case 'ambush':
+      return 'social:feud'
+    default:
+      return 'social:stranger'
+  }
+}
 
 /** 相遇文字：AI 写成就替换离线文案，失败（没配置、超时、输出不合格）返回原相遇和原因 */
 async function writeMeeting(game: GameState, m: Meeting): Promise<{ meeting: Meeting; reason?: string }> {
@@ -64,7 +94,7 @@ async function writeMeeting(game: GameState, m: Meeting): Promise<{ meeting: Mee
       }, SOCIAL.generateTimeoutMs)
     })
     try {
-      const label = m.kind === 'reunion' ? 'social:reunion' : 'social:stranger'
+      const label = meetingLabel(m.kind)
       const schema = meetingSchemaFor(game, m)
       const r = await Promise.race([getLlmClient().generateObject({ tier, temperature: meta.temperature, label, messages, schema, signal: ctrl.signal }), timeout])
       return { meeting: applyMeetingText(m, r.object) }
@@ -100,13 +130,34 @@ function endMeeting(narration?: string): void {
   store().setSocial(null)
 }
 
-/** 按引擎结算并收场；narration 写在结算事件之前。引擎抛错只追加一条提示 */
-function settleAndEnd(settle: (game: GameState) => ActionResult, narration?: string): void {
+/** 写回一次引擎结算；narration 写在结算事件之前。引擎抛错只追加一条提示，返回 false */
+function settle(action: (game: GameState) => ActionResult, narration?: string): boolean {
   if (narration) store().appendEntry('narration', narration)
   try {
-    store().commitResult(settle(store().game))
+    store().commitResult(action(store().game))
+    return true
   } catch (e) {
     store().appendEntry('system', errorMessage(e))
+    return false
+  }
+}
+
+/** 结算并收场 */
+function settleAndEnd(action: (game: GameState) => ActionResult, narration?: string): void {
+  settle(action, narration)
+  endMeeting()
+}
+
+/**
+ * 没动手为敌的内容结算后收场：熟人能邀同行（好感够、有名额、在世、还没同行）就停在「邀其同行 / 就此别过」，否则直接结束。
+ * 生人（还没进人脉时 id 为空）不问。
+ */
+function settleAndWrapUp(id: string, m: Meeting, action: (game: GameState) => ActionResult, narration?: string): void {
+  const ok = settle(action, narration)
+  const { game } = store()
+  if (ok && m.person.id && game.status !== 'dead' && canInvite(game, m.person.id)) {
+    store().patchSocial(id, { view: { kind: 'invite' }, busy: null })
+    return
   }
   endMeeting()
 }
@@ -114,7 +165,7 @@ function settleAndEnd(settle: (game: GameState) => ActionResult, narration?: str
 // ---- 入口 ----
 
 /**
- * 游历「交际」事件的入口（events/social.ts 调用）：玩家选了「前去一探」后开始，这场交际结束才返回。
+ * 游历「交际」事件的入口（events/social.ts 调用）：玩家选了「前去一探」（或事件不可避免）后开始，这场交际结束才返回。
  * 交际期间 store.social 不为空，canTravelNow 和境界面板据此挡住游历、前往、打坐和突破。
  */
 export async function runSocialMeeting(event: SocialEvent): Promise<void> {
@@ -129,15 +180,34 @@ export async function runSocialMeeting(event: SocialEvent): Promise<void> {
   }
   st.setGame(created.game)
   const id = `social-${Date.now().toString(36)}-${++seq}`
-  st.setSocial({ id, meeting: null, view: { kind: 'wait' }, busy: '对方近前，正在生成……' })
+  const trading = created.meeting.kind === 'trade'
+  st.setSocial({ id, meeting: trading ? created.meeting : null, view: { kind: 'wait' }, busy: trading ? null : '对方近前，正在生成……' })
   const ended = waitSocialEnd(id)
 
-  const written = await writeMeeting(created.game, created.meeting)
-  if (isCurrent(id)) openMeeting(id, written.meeting, written.reason)
+  if (trading) {
+    await runTradeMeeting(id, created.meeting)
+  } else {
+    const written = await writeMeeting(created.game, created.meeting)
+    if (isCurrent(id)) openMeeting(id, written.meeting, written.reason)
+  }
   await ended
 }
 
-/** 文字到手：记进去重缓存、写开场叙事，再按档分流 */
+/** 熟人买卖：开场和买卖都在交易流程里（交易面板盖住交际面板），离开后回来记一笔往来 */
+async function runTradeMeeting(id: string, m: Meeting): Promise<void> {
+  let traded: boolean
+  try {
+    ;({ traded } = await runFriendTrade(m.person.id))
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+    if (isCurrent(id)) endMeeting()
+    return
+  }
+  if (!isCurrent(id) || deadAfterFight()) return
+  settleAndWrapUp(id, m, (g) => settleTrade(g, m, traded))
+}
+
+/** 文字到手：记进去重缓存、写开场叙事，再按内容分流 */
 function openMeeting(id: string, m: Meeting, reason: string | undefined): void {
   store().setGame(rememberMeeting(store().game, m))
   store().patchSocial(id, { meeting: m, busy: null, ...(reason ? { offlineReason: reason } : {}) })
@@ -149,14 +219,27 @@ function openMeeting(id: string, m: Meeting, reason: string | undefined): void {
     case 'nod':
       return settleAndEnd((g) => settleNod(g, m))
     case 'reunion':
-      return settleAndEnd((g) => settleReunion(g, m))
+      return settleAndWrapUp(id, m, (g) => settleReunion(g, m))
+    case 'discuss':
+      return settleAndWrapUp(id, m, (g) => settleDiscuss(g, m))
+    case 'gift':
+      return settleAndWrapUp(id, m, (g) => settleGift(g, m))
     case 'choice':
       // 缺抉择内容（不该发生）就当擦肩而过
       if (!m.text.choice) return endMeeting()
       return store().patchSocial(id, { view: { kind: 'choice', order: shuffledOrder(m.text.choice.options.length) } })
     case 'fight':
+    case 'clash':
       if (!m.text.lines) return endMeeting()
       return store().patchSocial(id, { view: { kind: 'fight' } })
+    case 'provoke':
+    case 'ambush':
+      if (!m.text.feud) return endMeeting()
+      void runFeud(id, m, m.text.feud)
+      return
+    case 'trade':
+      // 买卖不走这里（见 runTradeMeeting）
+      return endMeeting()
   }
 }
 
@@ -204,7 +287,7 @@ export function socialLeave(): void {
   endMeeting('你朝对方拱了拱手，就此别过。')
 }
 
-// ---- 撞见对方与人交战 ----
+// ---- 动手 ----
 
 const SCATTER_TEXT = '这场架没能打起来，众人各自散去。'
 
@@ -233,7 +316,21 @@ function deadAfterFight(): boolean {
   return true
 }
 
-/** 取当前这场「撞见交战」；正忙或不在这一步返回 null */
+/** 仇人挑衅 / 偷袭：直接开打；打赢了再决定斩杀还是放过，没打起来不结算 */
+async function runFeud(id: string, m: Meeting, lines: NonNullable<Meeting['text']['feud']>): Promise<void> {
+  const outcome = await battle(id, (g) => planFeud(g, m), betrayOpponent(m))
+  if (!isCurrent(id)) return
+  if (outcome === null) return endMeeting(`这一架终究没打起来，${m.person.name}悻悻离去。`)
+  if (deadAfterFight()) return
+  if (outcome === 'win') {
+    store().appendEntry('narration', lines.win)
+    store().patchSocial(id, { view: { kind: 'fate' }, busy: null })
+    return
+  }
+  settleAndEnd((g) => settleFeud(g, m, outcome), outcome === 'defeat' ? lines.lose : lines.escape)
+}
+
+/** 取当前这场「正与人交战」；正忙或不在这一步返回 null */
 function fighting(): { id: string; m: Meeting; lines: NonNullable<Meeting['text']['lines']> } | null {
   const s = current()
   const m = s?.meeting
@@ -252,15 +349,16 @@ export async function socialHelp(): Promise<void> {
   if (!isCurrent(id)) return
   if (outcome === null) return endMeeting(SCATTER_TEXT)
   if (deadAfterFight()) return
-  settleAndEnd((g) => settleHelp(g, m, outcome), outcome === 'win' ? lines.helpWin : lines.helpFail)
+  settleAndWrapUp(id, m, (g) => settleHelp(g, m, outcome), outcome === 'win' ? lines.helpWin : lines.helpFail)
 }
 
-/** 旁观：胜负早已掷好，只写叙事 */
+/** 旁观：胜负早已掷好；生人什么也不发生，熟人改好感、他可能当场身亡 */
 export function socialWatch(): void {
   const f = fighting()
   if (!f) return
+  const { id, m, lines } = f
   store().appendEntry('action', '旁观')
-  endMeeting(f.lines.watch)
+  settleAndWrapUp(id, m, (g) => settleWatch(g, m), lines.watch)
 }
 
 /** 落井下石：对手就是此人；打赢了再决定斩杀还是放走 */
@@ -282,12 +380,50 @@ export async function socialBetray(): Promise<void> {
   settleAndEnd((g) => settleBetray(g, m, outcome), lines.betrayFail)
 }
 
-/** 落井下石得胜后：斩杀或放走 */
+/** 得胜后处置对方（落井下石或挑衅、偷袭）：斩杀，或放走 / 放过 */
 export function socialDecide(fate: 'kill' | 'spare'): void {
   const s = current()
   const m = s?.meeting
-  const lines = m?.text.lines
-  if (!s || !m || !lines || s.busy || s.view.kind !== 'fate') return
-  store().appendEntry('action', fate === 'kill' ? '斩杀' : '放走')
-  settleAndEnd((g) => settleBetray(g, m, 'win', fate), fate === 'kill' ? lines.kill : lines.spare)
+  if (!s || !m || s.busy || s.view.kind !== 'fate') return
+  const feud = m.kind === 'provoke' || m.kind === 'ambush'
+  const lines = feud ? m.text.feud : m.text.lines
+  if (!lines) return
+  store().appendEntry('action', fate === 'kill' ? '斩杀' : feud ? '放过' : '放走')
+  settleAndEnd((g) => (feud ? settleFeud(g, m, 'win', fate) : settleBetray(g, m, 'win', fate)), fate === 'kill' ? lines.kill : lines.spare)
+}
+
+// ---- 同行 ----
+
+/** 取当前这场停在「邀其同行 / 就此别过」的相遇 */
+function inviting(): Meeting | null {
+  const s = current()
+  if (!s || !s.meeting || s.busy || s.view.kind !== 'invite') return null
+  return s.meeting
+}
+
+/** 邀其同行：对方必定答应 */
+export function socialInvite(): void {
+  const m = inviting()
+  if (!m) return
+  store().appendEntry('action', '邀其同行')
+  const narration = canInvite(store().game, m.person.id) ? `你开口相邀，${m.person.name}欣然应下，与你结伴而行。` : undefined
+  settleAndEnd((g) => inviteCompanion(g, m.person.id), narration)
+}
+
+/** 就此别过：不邀 */
+export function socialPart(): void {
+  const m = inviting()
+  if (!m) return
+  store().appendEntry('action', '就此别过')
+  endMeeting(`你与${m.person.name}就此别过。`)
+}
+
+/** 人脉面板上的「道别」：战斗、交易、交际、有待选事件、坐化时不响应 */
+export function socialDismiss(personId: string): void {
+  const st = store()
+  if (st.combat || st.trade || st.social || st.pendingEvent || st.game.status === 'dead') return
+  const person = st.game.social.people.find((p) => p.id === personId)
+  if (!person) return
+  st.appendEntry('action', `与${person.name}道别`)
+  settle((g) => dismissCompanion(g, personId))
 }

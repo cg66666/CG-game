@@ -18,9 +18,9 @@ flowchart TD
   E --> S["宗门<br/>约 9.6%"]:::todo
   E --> TR["交易一期<br/>行商 / 劫匪 / 神秘商人，约 14.4%"]:::done
   E --> C["战斗<br/>约 4.8%"]:::done
-  E --> SO["交际一期<br/>相遇 / 重逢 / 人脉，约 9.6%"]:::done
-  SO -.-> SO2["交际二期<br/>论道 / 赠与 / 置换 / 仇人 / 同行"]:::spec
-  TR -.-> TR2["交易二期<br/>市集 / 熟人买卖 / 败敌赎命 / 拍卖 / 截杀"]:::spec
+  E --> SO["交际<br/>相遇 / 熟人往来 / 仇人 / 同行，约 9.6%"]:::done
+  SO --> AQ["熟人买卖<br/>买卖与置换"]:::done
+  TR -.-> TR2["交易二期<br/>市集 / 败敌赎命 / 拍卖 / 截杀"]:::spec
 
   subgraph base["基础层"]
     R["境界 · 属性<br/>修为、战力、运、寿元"]:::done
@@ -49,8 +49,12 @@ flowchart TD
   TR --> I
   TR --> C
   SO --> C
-  SO -.-> I
-  SO -.-> TR
+  SO --> I
+  SO --> R
+  TR --> AQ
+  TR --> SO
+  AQ --> I
+  AQ --> M
   R --> TM
   I --> R
   K --> R
@@ -72,9 +76,10 @@ flowchart TD
 | 游历事件 | 历险（奇遇：寻宝 / 探险 / 天灾） | `EVENT_TABLE.encounter` 的内容表 | `events/encounter.ts`、`events/placeholder.ts` | 占位 |
 | 游历事件 | 任务 | `EVENT_TABLE.quest` | `events/quest.ts` | 占位 |
 | 游历事件 | 宗门 | `EVENT_TABLE.sect` | `events/sect.ts` | 占位 |
-| 游历事件 | 交际 | `modules/social/`（规则见 `docs/social.md`） | `social/`、`panels/PeoplePanel.tsx`、`events/social.ts` | 一期已实现，二期规格已定 |
+| 游历事件 | 交际 | `modules/social/`（规则见 `docs/social.md`） | `social/`、`panels/PeoplePanel.tsx`、`events/social.ts` | 已实现（一、二期） |
 | 游历事件 | 交易一期 | `modules/trade/` | `trade/`、`events/trade.ts` | 已实现 |
-| 游历事件 | 交易二期 | `modules/trade/acquaintance.ts`（熟人买卖公式） | — | 规格已定（熟人买卖公式已写，未接入） |
+| 游历事件 | 熟人买卖 | `modules/trade/acquaintance.ts`（从交际进入） | `trade/`、`social/` | 已实现 |
+| 游历事件 | 交易二期（市集、拍卖、截杀、败敌赎命） | — | — | 规格已定 |
 | 游历事件 | 战斗 | `modules/combat/`、`modules/events/combat.ts` | `combat/`、`events/combat.ts` | 已实现 |
 | 基础层 | 境界 · 属性 | `modules/realm/`（`numbers.ts`、`attributes.ts`） | `panels/RealmPanel.tsx` | 已实现 |
 | 基础层 | 时间 | `modules/time/` | 顶栏状态 | 已实现 |
@@ -95,7 +100,7 @@ flowchart TD
 | 机缘 | 修为、突破加成、战力（境界）；拾得物品（物品）；功法感悟（功法）；扣运（境界 · 属性） |
 | 战斗 | 战力定胜率、修为奖惩（境界）；战利品（物品）；法宝和被动功法触发；养伤花时间（时间）；逃跑扣运 |
 | 交易一期 | 钱包（货币）；买卖与估值（物品）；抢夺、劫匪走战斗 |
-| 交际 | 一期：相助 / 落井下石走战斗、结识靠被动功法与实物提档（战斗、物品、功法）；人脉按年补算（境界、时间），绑定地域（地图）。二期：赠与（物品）、置换（交易）、同行与偷袭（战斗） |
+| 交际 | 相助 / 落井下石 / 挑衅 / 偷袭走战斗，同行者并肩作战（战斗）；结识靠被动功法与实物提档（物品、功法）；论道得修为、绕开挑衅扣运（境界）；赠与（物品）；买卖与置换（交易、货币）；人脉按年补算（境界、时间），绑定地域（地图）。反向：被抢后放走的行商成仇人（交易） |
 | 境界 | 寿元（时间）；眼界决定可见地图层级（地图） |
 | 物品 / 功法 | 属性加成计入战力（境界） |
 | 身家（境界 wealth） | 物品估值、行商身家、抢夺所得、熟人买卖都按它现算，改了联动；初始钱包只在创建时写入一次 |
@@ -103,7 +108,7 @@ flowchart TD
 
 ## 待定事项
 
-- 交际二期（规则已定、未实现）：论道、赠与、置换和买卖（公式在 `trade/acquaintance.ts`）、仇人挑衅与偷袭、熟人与人交战、邀人同行、被抢后放走的行商进人脉。一期数值里标【草稿】的见 `docs/social.md`。
+- 交际：标【草稿】的数值和四份提示词（`modules/social/prompts/`）待作者确认，见 `docs/social.md`。「更易结交」的实物和功法掉落权重仍为 0，是否开放掉落待定。
 - 任务、宗门、历险：玩法待作者定义。
 - 运只减不增，需要恢复方式。
 - 机缘「耽搁」固定 1 年，是否按游历上限或寿元比例。

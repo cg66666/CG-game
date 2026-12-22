@@ -1,4 +1,5 @@
 import {
+  ACQUAINTANCE_TRADE,
   STRENGTH_GUESS_LABELS,
   buyPrice,
   buysFromPlayer,
@@ -14,9 +15,10 @@ import {
   visibleGoods,
   type TradeEncounter,
 } from '@cg-game/engine'
+import { useState } from 'react'
 import { useGameStore, type TradeUi, type TradeView } from '../game/store'
 import { AiLoading } from '../shell/AiLoading'
-import { tradeBuy, tradeCancelHaggle, tradeHaggle, tradeLeave, tradePickHaggle, tradeRob, tradeSell } from './flow'
+import { tradeBuy, tradeCancelHaggle, tradeHaggle, tradeLeave, tradePickHaggle, tradeRob, tradeSell, tradeSwap } from './flow'
 
 const WRAP =
   'shrink-0 border-t border-line bg-paper-2 pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-3 pl-[max(1rem,env(safe-area-inset-left))] md:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
@@ -42,11 +44,70 @@ function SourceTag({ source }: { source: 'ai' | 'offline' }) {
   return source === 'offline' ? <span className="text-xs text-ink-soft">离线示例</span> : null
 }
 
-/** 货单：名称、品级·类别·效果、描述、价格、讨价、买下（钱不够时置灰并说明） */
+/** 置换：从行囊里挑 1–3 件，提议换 goodId 这件货 */
+function SwapPicker({ trade, enc, goodId, onDone }: { trade: TradeUi; enc: TradeEncounter; goodId: string; onDone: () => void }) {
+  const inventory = useGameStore((s) => s.game.inventory)
+  const [picked, setPicked] = useState<string[]>([])
+  const busy = trade.busy !== null
+  const max = ACQUAINTANCE_TRADE.swap.maxOffer
+  // 行囊变动（卖掉、换掉）后，已经不在的不算数
+  const chosen = picked.filter((id) => inventory.some((i) => i.id === id))
+  const toggle = (id: string) => setPicked(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
+  const offer = () => {
+    if (tradeSwap(goodId, chosen)) {
+      setPicked([])
+      onDone()
+    }
+  }
+  return (
+    <div className="mt-2 flex flex-col gap-2 border-t border-line pt-2">
+      {inventory.length === 0 ? (
+        <p className="m-0 text-xs text-ink-soft">行囊空空，没有可换的东西。</p>
+      ) : (
+        <>
+          <p className="m-0 text-xs text-ink-soft">挑 1–{max} 件行囊里的东西去换。</p>
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
+            {inventory.map((it) => {
+              const on = chosen.includes(it.id)
+              const refused = enc.refusedSell.includes(it.id)
+              return (
+                <li key={it.id}>
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    data-testid="trade-swap-item"
+                    className={`flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-2 text-left ${on ? BTN_PRIMARY : BTN_SOFT}`}
+                    disabled={busy || refused || (!on && chosen.length >= max)}
+                    onClick={() => toggle(it.id)}
+                  >
+                    <span className="font-serif-cn text-sm">{it.name}</span>
+                    <span>{refused ? '对方不收' : itemMetaText(pendingOf(it))}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </>
+      )}
+      <div className="flex gap-2">
+        <button type="button" data-testid="trade-swap-offer" className={`${BTN_PRIMARY} flex-1`} disabled={busy || chosen.length === 0} onClick={offer}>
+          提议置换
+        </button>
+        <button type="button" className={BTN_SOFT} onClick={onDone}>
+          算了
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** 货单：名称、品级·类别·效果、描述、价格、讨价、买下（钱不够时置灰并说明）；熟人的货可置换，只能物时不显示价格 */
 function GoodsList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
   const game = useGameStore((s) => s.game)
   const goods = visibleGoods(enc)
   const busy = trade.busy !== null
+  const [swapping, setSwapping] = useState<string | null>(null)
+  const itemOnly = enc.friend?.payMode === 'itemOnly'
   return (
     <section aria-label="货单" className="flex flex-col gap-2">
       <h3 className={SECTION}>货单（{goods.length}）</h3>
@@ -57,6 +118,9 @@ function GoodsList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
           {goods.map((g) => {
             const check = checkBuy(game, enc, g.id)
             const haggleReason = haggleBlockReason(enc, 'buy', g.id)
+            // 这件货还能不能提议置换（次数没用完）；拿什么换在 SwapPicker 里挑
+            const swapOpen = enc.friend ? (enc.friend.swapTries[g.id] ?? 0) < ACQUAINTANCE_TRADE.swap.maxTries : false
+            const modded = enc.buyMods[g.id] !== undefined && enc.buyMods[g.id] !== 1
             return (
               <li key={g.id} className="rounded-sm border border-line px-3 py-2 text-sm" data-testid="trade-good">
                 <div className="flex flex-wrap items-center gap-2">
@@ -66,20 +130,41 @@ function GoodsList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
                 <p className="m-0 mt-1 text-xs text-ink-soft">{itemMetaText(g.item)}</p>
                 <p className="m-0 mt-1 text-xs leading-relaxed text-ink-soft">{g.data.description}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <span className="min-w-0 flex-1 text-sm text-ink" data-testid="trade-price">
-                    {priceText(buyPrice(enc, g), g.item.grade)}
-                    {enc.buyMods[g.id] !== undefined && enc.buyMods[g.id] !== 1 && <span className="ml-1 text-xs text-ink-soft">（已讨价）</span>}
-                  </span>
+                  {itemOnly ? (
+                    <span className="min-w-0 flex-1 text-xs text-ink-soft">{modded ? '（已讨价）' : ''}</span>
+                  ) : (
+                    <span className="min-w-0 flex-1 text-sm text-ink" data-testid="trade-price">
+                      {priceText(buyPrice(enc, g), g.item.grade)}
+                      {modded && <span className="ml-1 text-xs text-ink-soft">（已讨价）</span>}
+                    </span>
+                  )}
                   {enc.haggle && (
                     <button type="button" className={BTN} disabled={busy || haggleReason !== null} title={haggleReason ?? undefined} onClick={() => void tradeHaggle('buy', g.id)}>
                       讨价
                     </button>
                   )}
-                  <button type="button" className={BTN_PRIMARY} disabled={busy || !check.ok} onClick={() => tradeBuy(g.id)}>
-                    买下
-                  </button>
+                  {enc.friend && (
+                    <button
+                      type="button"
+                      data-testid="trade-swap"
+                      className={BTN}
+                      aria-expanded={swapping === g.id}
+                      disabled={busy || !swapOpen}
+                      title={swapOpen ? undefined : '这件对方不愿再谈了'}
+                      onClick={() => setSwapping(swapping === g.id ? null : g.id)}
+                    >
+                      置换
+                    </button>
+                  )}
+                  {!itemOnly && (
+                    <button type="button" className={BTN_PRIMARY} disabled={busy || !check.ok} onClick={() => tradeBuy(g.id)}>
+                      买下
+                    </button>
+                  )}
                 </div>
-                {!check.ok && <p className="m-0 mt-1 text-xs text-cinnabar">{check.reason}</p>}
+                {!itemOnly && !check.ok && <p className="m-0 mt-1 text-xs text-cinnabar">{check.reason}</p>}
+                {enc.friend && !swapOpen && <p className="m-0 mt-1 text-xs text-ink-soft">这件对方不愿再谈了</p>}
+                {swapping === g.id && swapOpen && <SwapPicker trade={trade} enc={enc} goodId={g.id} onDone={() => setSwapping(null)} />}
               </li>
             )
           })}
@@ -148,8 +233,17 @@ function ShopView({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
         </div>
         {t.look && <p className="m-0 text-xs leading-relaxed text-ink-soft">{t.look}</p>}
         <p className="m-0 font-serif-cn text-sm leading-relaxed text-ink">{t.open}</p>
+        {enc.friend && trade.offlineReason && <p className="m-0 text-xs leading-relaxed break-words text-ink-soft">生成失败：{trade.offlineReason}</p>}
       </div>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-relaxed">
+        {enc.friend && (
+          <>
+            <dt className="text-ink-soft">结算</dt>
+            <dd className="m-0 text-ink" data-testid="trade-pay-mode">
+              {enc.friend.payMode === 'itemOnly' ? '只愿以物换物' : '钱或物皆可'}
+            </dd>
+          </>
+        )}
         <dt className="text-ink-soft">讨价</dt>
         <dd className="m-0 text-ink" data-testid="trade-haggle">
           {enc.who === 'mystic' ? '神秘商人不讲价，只卖不收' : enc.haggle ? '可以讨价（每件只能讨一次）' : '对方不讲价'}
@@ -159,21 +253,23 @@ function ShopView({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
           {formatWallet(wallet)}
         </dd>
       </dl>
-      <div className="flex flex-wrap items-center gap-2">
-        {canRob(enc) && (
-          <>
-            <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={() => void tradeRob()}>
-              抢夺
-            </button>
-            <span className="text-xs text-ink-soft" data-testid="trade-risk">
-              风险推测：{STRENGTH_GUESS_LABELS[enc.guess]}
-            </span>
-          </>
-        )}
-        <button type="button" className={`${BTN} ml-auto`} disabled={busy} onClick={() => tradeLeave('avoid')}>
-          绕开
-        </button>
-      </div>
+      {!enc.friend && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canRob(enc) && (
+            <>
+              <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={() => void tradeRob()}>
+                抢夺
+              </button>
+              <span className="text-xs text-ink-soft" data-testid="trade-risk">
+                风险推测：{STRENGTH_GUESS_LABELS[enc.guess]}
+              </span>
+            </>
+          )}
+          <button type="button" className={`${BTN} ml-auto`} disabled={busy} onClick={() => tradeLeave('avoid')}>
+            绕开
+          </button>
+        </div>
+      )}
       <GoodsList trade={trade} enc={enc} />
       {buysFromPlayer(enc) && <SellList trade={trade} enc={enc} />}
       <button type="button" className={BTN} disabled={busy} onClick={() => tradeLeave('leave')}>
@@ -189,7 +285,7 @@ function HaggleView({ trade, view }: { trade: TradeUi; view: Extract<TradeView, 
     <div className="flex flex-col gap-3" data-testid="trade-haggle-view">
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-serif-cn text-base tracking-widest text-cinnabar">
-          讨价（{view.side === 'buy' ? '买入' : '卖出'}）· {view.itemName}
+          讨价（{view.side === 'sell' ? '卖出' : trade.encounter?.friend?.payMode === 'itemOnly' ? '置换' : '买入'}）· {view.itemName}
         </span>
         {choice && <SourceTag source={view.source} />}
       </div>

@@ -54,7 +54,10 @@ import {
 } from './bands'
 import { goodsKindOf, itemValue, rollPriceRoll, valueFromRoll, type PriceRoll } from './value'
 import { canPay, currencyOf, formatPrice, pay, receive, sig3Big, takeShare, walletTotal, wealthLiang } from './money'
+import { ACQUAINTANCE_TRADE, acquaintanceBuyPrice, acquaintanceSellPrice, type AcquaintancePayMode } from './acquaintance'
+import { friendHaggleChoice } from './friend'
 
+export * from './friend'
 export * from './data'
 export * from './bands'
 export * from './money'
@@ -129,9 +132,22 @@ export interface EncounterText {
   mood?: string
 }
 
+/** 熟人买卖的附加信息（who = 'friend' 才有） */
+export interface FriendDeal {
+  personId: string
+  /** 对方好感：价钱和置换要价按它算，讨价败招会扣 */
+  favor: number
+  /** 结算方式：钱或物皆可 / 只能物 */
+  payMode: AcquaintancePayMode
+  /** 货物 id → 已经提议置换的次数 */
+  swapTries: Record<string, number>
+}
+
 export interface TradeEncounter {
   who: TradeWho
-  /** 遭遇时主角的大境界（行商身家、格调按它算） */
+  /** 只有熟人买卖（who = 'friend'）才有 */
+  friend?: FriendDeal
+  /** 遭遇时主角的大境界（行商身家、格调按它算）；熟人买卖写对方当前的大境界 */
   realmId: string
   female: boolean
   wealthTier: WealthTier
@@ -254,7 +270,7 @@ export function offlineNamePool(p: PendingItem): string[] {
 }
 
 /** 离线货物文字：从离线词池里取名字（本场不重复）和描述 */
-function offlineGoodsData(p: PendingItem, used: Set<string>, rng: Rng): [ItemData, Rng] {
+export function offlineGoodsData(p: PendingItem, used: Set<string>, rng: Rng): [ItemData, Rng] {
   const kind = goodsKindOf(p)
   const pool = offlineNamePool(p)
   const free = pool.filter((n) => !used.has(n))
@@ -389,24 +405,33 @@ export function visibleGoods(enc: TradeEncounter): TradeGood[] {
 }
 
 /** 能不能抢夺：只对普通行商和劫匪假扮的行商 */
-export const canRob = (enc: TradeEncounter): boolean => enc.who !== 'mystic'
+export const canRob = (enc: TradeEncounter): boolean => enc.who === 'normal' || enc.who === 'bandit'
 
-/** 能不能把东西卖给他：神秘商人只卖不收 */
-export const buysFromPlayer = (enc: TradeEncounter): boolean => enc.who !== 'mystic'
+/** 能不能把东西卖给他：神秘商人只卖不收；只愿以物换物的熟人也不收 */
+export const buysFromPlayer = (enc: TradeEncounter): boolean => enc.who !== 'mystic' && enc.friend?.payMode !== 'itemOnly'
+
+const ITEM_ONLY_REASON = '对方只愿以物换物'
 
 // ---- 价格 ----
 
 const pctOf = (x: number) => BigInt(Math.max(0, Math.round(x * 100)))
 
-/** 买入价（两）：估值 × 价格倍数 × 讨价修正，取 3 位有效数字，至少 1 两 */
+/** 买入价（两）：估值 × 价格倍数 × 讨价修正（熟人按好感系数代替价格倍数），取 3 位有效数字，至少 1 两 */
 export function buyPrice(enc: TradeEncounter, good: TradeGood): bigint {
-  const p = sig3Big((valueFromRoll(good.item, good.item.priceRoll) * pctOf(enc.priceFactor * (enc.buyMods[good.id] ?? 1))) / 100n)
+  const value = valueFromRoll(good.item, good.item.priceRoll)
+  const mod = enc.buyMods[good.id] ?? 1
+  const p = enc.friend
+    ? sig3Big((acquaintanceBuyPrice(value, enc.friend.favor) * pctOf(mod)) / 100n)
+    : sig3Big((value * pctOf(enc.priceFactor * mod)) / 100n)
   return p > 0n ? p : 1n
 }
 
-/** 卖出价（两）：估值 × 50% × 讨价修正，取 3 位有效数字，至少 1 两 */
+/** 卖出价（两）：估值 × 50% × 讨价修正（熟人按好感系数代替 50%），取 3 位有效数字，至少 1 两 */
 export function sellPrice(enc: TradeEncounter, item: Item): bigint {
-  const p = sig3Big((itemValue(item) * pctOf(TRADE.sellRatio * (enc.sellMods[item.id] ?? 1))) / 100n)
+  const mod = enc.sellMods[item.id] ?? 1
+  const p = enc.friend
+    ? sig3Big((acquaintanceSellPrice(itemValue(item), enc.friend.favor) * pctOf(mod)) / 100n)
+    : sig3Big((itemValue(item) * pctOf(TRADE.sellRatio * mod)) / 100n)
   return p > 0n ? p : 1n
 }
 
@@ -419,6 +444,7 @@ export type TradeCheck = { ok: true; price: bigint; currency: number } | { ok: f
 export function checkBuy(game: GameState, enc: TradeEncounter, goodId: string): TradeCheck {
   const good = visibleGoods(enc).find((g) => g.id === goodId)
   if (!good) return { ok: false, reason: '这件货已经不卖了' }
+  if (enc.friend?.payMode === 'itemOnly') return { ok: false, reason: ITEM_ONLY_REASON }
   const price = buyPrice(enc, good)
   const currency = currencyOf(good.item.grade)
   if (!canPay(game.wallet, price, currency)) {
@@ -457,7 +483,7 @@ export function buyGood(game: GameState, enc: TradeEncounter, goodId: string): {
 
 /** 能不能卖出：神秘商人只卖不收；讨价败招后不收了的不行 */
 export function checkSell(game: GameState, enc: TradeEncounter, itemId: string): TradeCheck {
-  if (!buysFromPlayer(enc)) return { ok: false, reason: '对方只卖不收' }
+  if (!buysFromPlayer(enc)) return { ok: false, reason: enc.friend ? ITEM_ONLY_REASON : '对方只卖不收' }
   const item = game.inventory.find((i) => i.id === itemId)
   if (!item) return { ok: false, reason: '行囊里没有这件物品' }
   if (enc.refusedSell.includes(itemId)) return { ok: false, reason: '这件对方不收了' }
@@ -482,6 +508,7 @@ export function sellItem(game: GameState, enc: TradeEncounter, itemId: string): 
 export function haggleBlockReason(enc: TradeEncounter, side: TradeSide, id: string): string | null {
   if (enc.who === 'mystic') return '神秘商人不讲价'
   if (!enc.haggle) return '对方不讲价'
+  if (side === 'sell' && enc.friend?.payMode === 'itemOnly') return ITEM_ONLY_REASON
   const tried = side === 'buy' ? enc.buyTried : enc.sellTried
   if (tried.includes(id)) return '这件已经讨过价'
   return null
@@ -504,7 +531,8 @@ export interface HaggleOutcome {
  * 结算一次讨价（每件只能讨一次）：rating 是所选选项的评级（4 上策、3 中策、2 下策、1 败招）。
  * 买入：上策 −20%，中策 −10%，下策不变；败招一半涨价 10%，一半这件不卖了。
  * 卖出：上策 +20%，中策 +10%，下策不变；败招一半压价 10%，一半这件不收了。
- * 败招的判定用 game.rng 掷一次。
+ * 败招的判定用 game.rng 掷一次。熟人买卖里败招还会扣好感（人脉和这场 enc.friend 一起改）。
+ * 买入侧的倍数同样作用于置换的要价（见 friend.ts 的 swapGood）。
  */
 export function resolveHaggle(game: GameState, enc: TradeEncounter, side: TradeSide, id: string, rating: number): HaggleOutcome {
   const reason = haggleBlockReason(enc, side, id)
@@ -513,7 +541,7 @@ export function resolveHaggle(game: GameState, enc: TradeEncounter, side: TradeS
   const tried = { buyTried: buy ? [...enc.buyTried, id] : enc.buyTried, sellTried: buy ? enc.sellTried : [...enc.sellTried, id] }
   const setMod = (m: number): TradeEncounter =>
     buy ? { ...enc, ...tried, buyMods: { ...enc.buyMods, [id]: m } } : { ...enc, ...tried, sellMods: { ...enc.sellMods, [id]: m } }
-  const what = buy ? '买入价' : '卖出价'
+  const what = !buy ? '卖出价' : enc.friend?.payMode === 'itemOnly' ? '要价' : '买入价'
 
   if (rating >= 2) {
     const r = Math.min(4, Math.round(rating))
@@ -529,16 +557,25 @@ export function resolveHaggle(game: GameState, enc: TradeEncounter, side: TradeS
     }
   }
   const [v, rng] = nextRandom(game.rng)
-  const g = { ...game, rng }
+  let g: GameState = { ...game, rng }
+  // 熟人买卖：败招扣好感
+  let friend = enc.friend
+  if (friend) {
+    const { personId } = friend
+    const cost = ACQUAINTANCE_TRADE.haggleBadFavor
+    friend = { ...friend, favor: friend.favor - cost }
+    g = { ...g, social: { ...g.social, people: g.social.people.map((p) => (p.id === personId ? { ...p, favor: p.favor - cost } : p)) } }
+  }
+  const soured = (e: TradeEncounter): TradeEncounter => (friend ? { ...e, friend } : e)
   if (v < TRADE.haggle.badPriceChance) {
     const m = buy ? TRADE.haggle.badBuy : TRADE.haggle.badSell
     const pct = Math.round(Math.abs(m - 1) * 100)
-    return { game: g, encounter: setMod(m), effect: 'worse', reaction: 'worse', summary: buy ? `买入价涨 ${pct}%` : `卖出价被压 ${pct}%` }
+    return { game: g, encounter: soured(setMod(m)), effect: 'worse', reaction: 'worse', summary: buy ? `${what}涨 ${pct}%` : `卖出价被压 ${pct}%` }
   }
   const encounter: TradeEncounter = buy
     ? { ...enc, ...tried, refusedBuy: [...enc.refusedBuy, id] }
     : { ...enc, ...tried, refusedSell: [...enc.refusedSell, id] }
-  return { game: g, encounter, effect: 'refused', reaction: 'refuse', summary: buy ? '这件不卖了' : '这件不收了' }
+  return { game: g, encounter: soured(encounter), effect: 'refused', reaction: 'refuse', summary: buy ? '这件不卖了' : '这件不收了' }
 }
 
 /** 一次讨价的抉择（AI 写，或离线脚本）：和战斗抉择同构，多一组反应台词 */
@@ -551,7 +588,8 @@ export interface HaggleChoice {
 
 /** 离线讨价抉择：按行商的性格取脚本 */
 export function offlineHaggleChoice(enc: TradeEncounter, side: TradeSide, itemName: string): HaggleChoice {
-  const s = HAGGLE_SCRIPTS[enc.personality % HAGGLE_SCRIPTS.length]!
+  if (enc.who === 'friend') return friendHaggleChoice(enc, side, itemName)
+  const s =HAGGLE_SCRIPTS[enc.personality % HAGGLE_SCRIPTS.length]!
   const fill = (t: string) => fillTradeText(t, { band: encounterBand(enc), nick: enc.text.nick, female: enc.female, item: itemName })
   const buy = side === 'buy'
   const reactions = buy ? s.buyReactions : s.sellReactions
@@ -602,7 +640,7 @@ const playerCurrency = (game: GameState) => currencyOf(game.realm.realmId)
 
 /**
  * 抢夺得胜：得到货单上全部的货（带着估值放进行囊），外加行商身家 = 遭遇时主角境界平均身家 × 档位倍数 × U(0.2, 0.4)，
- * 按主角境界的通行货币收进钱包。随机数写回。斩杀还是放走由界面再选（人脉模块未接入，放走只写叙事）。
+ * 按主角境界的通行货币收进钱包。随机数写回。斩杀还是放走由界面再选（放走的行商记进人脉成仇人，见 friend.ts 的 merchantFoe）。
  */
 export function settleRobWin(game: GameState, enc: TradeEncounter): { game: GameState; encounter: TradeEncounter; events: GameEvent[]; gain: bigint; items: Item[] } {
   const [v, rng] = nextRandom(game.rng)
@@ -804,7 +842,7 @@ export function merchantRealmOf(enc: TradeEncounter): string {
 }
 
 /** 一件货给提示词的说明：品级、类别、效果、按品级关联的出处 */
-function goodsLine(game: GameState, g: TradeGood, i: number): string {
+export function goodsLine(game: GameState, g: TradeGood, i: number): string {
   const p = g.item
   const samples = offlineNamePool(p).slice(0, 3).join('、')
   let effect: string
@@ -820,7 +858,7 @@ function goodsLine(game: GameState, g: TradeGood, i: number): string {
 }
 
 /** 主角当前可见的最低一级地图层级（地图档位）的名字和尺度 */
-function mapLayerOf(realmId: string): { name: string; span: string } {
+export function mapLayerOf(realmId: string): { name: string; span: string } {
   const order = getRealm(realmId)?.order ?? 1
   const s = MAP_SCALES[Math.min(mapTierOf(order), MAP_SCALES.length - 1)]!
   return { name: s.name, span: s.span }
@@ -889,12 +927,21 @@ export function hagglePromptVars(game: GameState, enc: TradeEncounter, side: Tra
   return {
     playerRealm: formatRealm(game.realm),
     bandTone: band.tone,
-    guest: band.words.guest,
+    // 熟人之间不用招呼买主的称呼，也不叫掌柜
+    guestRule: enc.friend ? '两人是旧识，对方称呼主角用「你」或熟人之间的叫法，不用「客官」「贵客」这类招呼买主的称呼' : `对方称呼主角时用「${band.words.guest}」或同档次的敬称`,
+    addressRule: enc.friend
+      ? '主角称呼对方用名字或熟人之间的叫法，绝不用掌柜、老板、客官；也不要写柜台、铺面'
+      : `主角称呼对方时用掌柜、老丈、大娘、道友、前辈这类与格调相称的称呼，绝不用「${band.words.guest}」——那是对方称呼主角用的`,
     merchant: `${enc.text.nick}${enc.text.look ? `。${enc.text.look.replace(/[。.]+$/, '')}` : ''}`,
     merchantOpen: enc.text.open,
     gender: enc.female ? '女' : '男',
     pronoun: pronounOf(enc.female),
-    side: side === 'buy' ? '主角想从对方手里买下这件东西，想让对方降价' : '主角想把这件东西卖给对方，想让对方多给些',
+    side:
+      side === 'sell'
+        ? '主角想把这件东西卖给对方，想让对方多给些'
+        : enc.friend?.payMode === 'itemOnly'
+          ? '主角想拿自己的东西换对方这件，对方不收钱，主角想让对方少要些'
+          : '主角想从对方手里买下这件东西，想让对方降价',
     item: `${item.name}（品级 ${meta.grade}，类别 ${meta.category}，效果 ${meta.effect}）`,
   }
 }
@@ -919,10 +966,11 @@ export function itemMetaText(p: PendingItem): string {
 export const tradeModule = defineModule<undefined>({
   id: 'trade',
   name: '交易',
-  description: '游历中路遇行商：买卖、讨价、抢夺；货币与钱包、物品估值（第一期，市集和拍卖会待做）',
+  description: '游历中路遇行商：买卖、讨价、抢夺；熟人买卖与置换；货币与钱包、物品估值（市集和拍卖会待做）',
   deps: ['realm', 'combat', 'map'],
   prompts: {
     encounter: 'encounter.md',
     haggle: 'haggle.md',
+    friend: 'friend.md',
   },
 })

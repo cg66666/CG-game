@@ -3,29 +3,42 @@ import { newGame, upgradeSavedGame, type GameState, type Item } from '../../game
 import { planBattle, powerRatio, resolveBattle, battlePowerText } from '../combat'
 import { buildTravelEvent, rollContentPath, type SocialEvent } from '../events'
 import { createMapSkeleton, locationChain, syncMapLevels } from '../map'
-import { REALM_NUMBERS, basePower, getRealm, playerPower } from '../realm'
+import { REALM_NUMBERS, basePower, getRealm, playerPower, requiredCultivation } from '../realm'
 import {
   SOCIAL,
+  addFoe,
+  avoidSocialEvent,
   betrayOpponent,
+  canInvite,
   catchUpPerson,
   createMeeting,
   emptySocial,
+  favorAllows,
   fightPreview,
+  giftChance,
   hearDeaths,
   meetChance,
   patchPerson,
   personAge,
   personInReach,
   planBetray,
+  planFeud,
   planHelp,
   rememberMeeting,
   removePerson,
+  rollAcquaintanceKind,
   settleBetray,
   settleChoice,
+  settleDiscuss,
+  settleFeud,
+  settleGift,
   settleHelp,
   settleNod,
   settleReunion,
+  settleTrade,
+  settleWatch,
   upgradeSocial,
+  type AcquaintanceKind,
   type Meeting,
   type Person,
   type StrangerKind,
@@ -123,7 +136,8 @@ describe('内容表与遇到谁', () => {
       expect(event!.path[0]).toBe('stranger')
     }
     const forced = buildTravelEvent(g, 'social', '某地', 'wander', undefined, ['acquaintance']).event
-    expect(forced).toMatchObject({ path: ['acquaintance'], personId: 'p-2' })
+    expect(forced).toMatchObject({ personId: 'p-2' })
+    expect(forced!.path[0]).toBe('acquaintance')
   })
 })
 
@@ -263,9 +277,10 @@ describe('正与人交战', () => {
       fight: { foeRealm: { realmId: 'xingchen', stage: 0, cultivation: 0 }, watchWin: true },
     }
     const { plan, game } = planHelp(c.game, m)
-    expect(plan.ally!.power).toBeCloseTo(basePower(m.person.realm) * 0.7, 9)
+    expect(plan.allies).toHaveLength(1)
+    expect(plan.allies![0]!.power).toBeCloseTo(basePower(m.person.realm) * 0.7, 9)
     expect(plan.kind).toContain(m.person.name)
-    expect(powerRatio(game, plan)).toBeCloseTo((playerPower(game) + plan.ally!.power) / plan.enemyPower, 9)
+    expect(powerRatio(game, plan)).toBeCloseTo((playerPower(game) + plan.allies![0]!.power) / plan.enemyPower, 9)
     expect(battlePowerText(game, plan)).toContain(`（${m.person.name}与你并肩迎敌）`)
     expect(plan.offset).toBeGreaterThan(0)
     // 独自对敌时高一个大境界要除以 3；有同大境界的帮手就不除
@@ -275,7 +290,7 @@ describe('正与人交战', () => {
     for (let i = 0; i < 2000; i++) {
       const s = { ...game, rng: seeds(i) }
       if (resolveBattle(plan, answers, s).outcome === 'win') helped++
-      if (resolveBattle({ ...plan, ally: undefined }, answers, s).outcome === 'win') alone++
+      if (resolveBattle({ ...plan, allies: [] }, answers, s).outcome === 'win') alone++
     }
     expect(helped).toBeGreaterThan(alone * 3)
   })
@@ -289,7 +304,7 @@ describe('正与人交战', () => {
       expect(plan.enemyPower / foe).toBeGreaterThanOrEqual(0.9 * 0.7 - 1e-9)
       expect(plan.enemyPower / foe).toBeLessThanOrEqual(1.1 * 0.7 + 1e-9)
       expect(plan.hasLoot).toBe(false)
-      expect(plan.ally).toBeUndefined()
+      expect(plan.allies).toBeUndefined()
     }
   })
 
@@ -325,6 +340,233 @@ describe('正与人交战', () => {
     expect(last(settleBetray(c.game, c.meeting, 'escape').game).favor).toBe(-20)
     expect(last(settleBetray(c.game, c.meeting, 'defeat').game).favor).toBe(-20)
     expect(() => settleBetray(c.game, c.meeting, 'win')).toThrow()
+  })
+})
+
+const acquaintanceEvent = (kind: AcquaintanceKind, personId = 'p-1'): SocialEvent => ({
+  type: 'social',
+  path: ['acquaintance', kind],
+  personId,
+  avoidable: kind !== 'ambush',
+  context: 'wander',
+  omen: '',
+})
+/** 人脉里只有一个好感为 favor 的熟人，直接开始这项内容 */
+function reunite(kind: AcquaintanceKind, favor: number, i = 0, over: Partial<Person> = {}) {
+  return createMeeting(withPeople({ ...base, rng: seeds(i) }, person({ favor, ...over })), acquaintanceEvent(kind))
+}
+
+describe('熟人相遇：定内容', () => {
+  const share = (favor: number) => {
+    const N = 40_000
+    const count: Record<string, number> = {}
+    let rng = 12345
+    for (let i = 0; i < N; i++) {
+      const [kind, next] = rollAcquaintanceKind(favor, rng)
+      rng = next
+      count[kind] = (count[kind] ?? 0) + 1 / N
+    }
+    return count
+  }
+  const near = (got: Record<string, number>, want: Record<string, number>) => {
+    expect(Object.keys(got).sort()).toEqual(Object.keys(want).sort())
+    for (const [k, v] of Object.entries(want)) expect(Math.abs(got[k]! - v), k).toBeLessThan(0.01)
+  }
+
+  it('按顺序判定，前面的中了就不看后面的', () => {
+    near(share(0), { clash: 0.1, reunion: 0.9 })
+    near(share(20), { clash: 0.1, trade: 0.225, reunion: 0.675 })
+    near(share(40), { clash: 0.1, gift: 0.027, trade: 0.21825, reunion: 0.65475 })
+    near(share(80), { clash: 0.1, discuss: 0.045, gift: 0.0855, trade: 0.192375, reunion: 0.577125 })
+    near(share(-60), { clash: 0.1, provoke: 0.54, ambush: 0.36 })
+    near(share(-59), { clash: 0.1, reunion: 0.9 })
+  })
+
+  it('好感门槛边界', () => {
+    expect([favorAllows('provoke', -60), favorAllows('ambush', -59), favorAllows('reunion', -60), favorAllows('reunion', -59)]).toEqual([true, false, false, true])
+    expect([favorAllows('trade', 19), favorAllows('trade', 20)]).toEqual([false, true])
+    expect([favorAllows('gift', 39), favorAllows('gift', 40)]).toEqual([false, true])
+    expect([favorAllows('discuss', 79), favorAllows('discuss', 80)]).toEqual([false, true])
+    expect([canInvite(withPeople(base, person({ favor: 59 })), 'p-1'), canInvite(withPeople(base, person({ favor: 60 })), 'p-1')]).toEqual([false, true])
+  })
+
+  it('赠与概率 3% 起，最多 10%', () => {
+    expect(giftChance(40)).toBeCloseTo(0.03, 9)
+    expect(giftChance(60)).toBeCloseTo(0.07, 9)
+    expect(giftChance(75)).toBeCloseTo(0.1, 9)
+    expect(giftChance(1000)).toBe(0.1)
+  })
+
+  it('事件：路径带内容，偷袭不可避，只有挑衅带绕道代价，预兆不含数字且不剧透好事', () => {
+    const g = withPeople(base, person({ favor: -70 }))
+    const seen = new Set<string>()
+    for (let i = 0; i < 1500; i++) {
+      const e = buildTravelEvent({ ...g, rng: seeds(i) }, 'social', '某地', 'wander').event as SocialEvent
+      if (e.path[0] !== 'acquaintance') continue
+      seen.add(e.path[1]!)
+      expect(e.avoidable).toBe(e.path[1] !== 'ambush')
+      expect(e.avoidLuckCost).toBe(e.path[1] === 'provoke' ? 5 : undefined)
+      expect(e.omen).not.toMatch(/\d|好感/)
+    }
+    expect([...seen].sort()).toEqual(['ambush', 'clash', 'provoke'])
+    const omen = (kind: AcquaintanceKind) =>
+      (buildTravelEvent(withPeople(base, person({ favor: 90 })), 'social', '某地', 'wander', undefined, ['acquaintance', kind]).event as SocialEvent).omen
+    expect(new Set([omen('reunion'), omen('discuss'), omen('gift'), omen('trade')]).size).toBe(1)
+    expect(omen('clash')).not.toBe(omen('reunion'))
+  })
+
+  it('内容表强制到各层：子项按强制的来，先挑附近的，再取 |好感| 最大', () => {
+    const far = person({ id: 'p-1', favor: 100, home: { regionIds: ['nope'], placeText: '' } })
+    const near1 = person({ id: 'p-2', favor: 85 })
+    const near2 = person({ id: 'p-3', favor: -90 })
+    const g = withPeople(base, far, near1, near2)
+    const force = (path: string[], game: GameState = g) => buildTravelEvent(game, 'social', '某地', 'wander', undefined, path).event
+    for (const kind of ['reunion', 'discuss', 'gift', 'trade'] as const) expect(force(['acquaintance', kind])).toMatchObject({ path: ['acquaintance', kind], personId: 'p-2' })
+    for (const kind of ['provoke', 'ambush'] as const) expect(force(['acquaintance', kind])).toMatchObject({ path: ['acquaintance', kind], personId: 'p-3' })
+    expect(force(['acquaintance', 'clash'])).toMatchObject({ path: ['acquaintance', 'clash'], personId: 'p-3' })
+    expect(force(['acquaintance', 'discuss'], withPeople(base, far))).toMatchObject({ personId: 'p-1' })
+    expect(force(['acquaintance', 'provoke'], withPeople(base, near1))).toBeNull()
+    for (let i = 0; i < 100; i++) expect(force(['stranger', 'nod'], { ...g, rng: seeds(i) })!.path).toEqual(['stranger', 'nod'])
+  })
+
+  it('绕开挑衅扣运且不低于 0；其余绕道不扣', () => {
+    const e = buildTravelEvent(withPeople(base, person({ favor: -70 })), 'social', '某地', 'wander', undefined, ['acquaintance', 'provoke']).event as SocialEvent
+    const r = avoidSocialEvent({ ...base, luck: 50 }, e)
+    expect(r.game.luck).toBe(45)
+    expect(r.events).toHaveLength(1)
+    expect(avoidSocialEvent({ ...base, luck: 3 }, e).game.luck).toBe(0)
+    const plain = strangerEvent('pass')
+    expect(avoidSocialEvent(base, plain)).toEqual({ game: base, events: [] })
+  })
+})
+
+describe('熟人相遇：结算', () => {
+  it('七种内容都能开始；熟人不改人物，往来和见面记录更新', () => {
+    for (const kind of ['reunion', 'discuss', 'gift', 'trade', 'clash', 'provoke', 'ambush'] as const) {
+      const c = reunite(kind, 90)
+      expect(c.meeting).toMatchObject({ kind, person: { id: 'p-1', name: '沈青' }, reunion: { years: 0 } })
+      expect(!!c.meeting.fight).toBe(kind === 'clash')
+      expect(!!c.meeting.gift).toBe(kind === 'gift')
+      expect(c.meeting.text.narration.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('论道：当前小境界所需修为的 30%，不改好感', () => {
+    const c = reunite('discuss', 85)
+    const r = settleDiscuss(c.game, c.meeting)
+    expect(r.game.realm.cultivation).toBe(c.game.realm.cultivation + Math.round(requiredCultivation(c.game.realm) * 0.3))
+    expect(last(r.game).favor).toBe(85)
+    expect(last(r.game).deeds).toHaveLength(2)
+    expect(texts(r.events)).toContain('论道')
+  })
+
+  it('赠与：品级是对方当前大境界，物品进行囊、名字进去重缓存，不改好感', () => {
+    for (let i = 0; i < 100; i++) {
+      const c = reunite('gift', 50, i, { realm: { realmId: 'riyue', stage: 1, cultivation: 0 } })
+      expect(c.meeting.gift!.grade).toBe('riyue')
+      const r = settleGift(c.game, c.meeting)
+      expect(r.game.inventory).toHaveLength(c.game.inventory.length + 1)
+      const item = r.game.inventory[r.game.inventory.length - 1]!
+      expect(item.grade).toBe('riyue')
+      expect(item.category).toBe(c.meeting.gift!.category)
+      expect(last(r.game).favor).toBe(50)
+      expect(texts(r.events)).toContain(item.name)
+      expect(rememberMeeting(r.game, c.meeting).recent.items).toHaveLength(c.meeting.text.gift ? 1 : 0)
+    }
+  })
+
+  it('买卖：只记见面和往来', () => {
+    const c = reunite('trade', 30)
+    for (const traded of [true, false]) {
+      const r = settleTrade(c.game, c.meeting, traded)
+      expect(r.events).toEqual([])
+      expect(last(r.game).favor).toBe(30)
+      expect(last(r.game).deeds).toHaveLength(2)
+    }
+  })
+
+  it('正与人交战：好友 / 一般 / 仇人的九种好感变化', () => {
+    const table = [
+      { favor: 20, help: 10, watch: -5, betray: -60 },
+      { favor: 0, help: 15, watch: 0, betray: -30 },
+      { favor: -60, help: 40, watch: 0, betray: -10 },
+    ]
+    for (const row of table) {
+      const c = reunite('clash', row.favor)
+      const m: Meeting = { ...c.meeting, fight: { ...c.meeting.fight!, watchWin: true } }
+      for (const outcome of ['win', 'defeat', 'escape'] as const) expect(last(settleHelp(c.game, m, outcome).game).favor).toBe(row.favor + row.help)
+      expect(last(settleWatch(c.game, m).game).favor).toBe(row.favor + row.watch)
+      expect(last(settleBetray(c.game, m, 'win', 'spare').game).favor).toBe(row.favor + row.betray)
+      expect(last(settleBetray(c.game, m, 'defeat').game).favor).toBe(row.favor + row.betray)
+      expect(last(settleBetray(c.game, m, 'escape').game).favor).toBe(row.favor + row.betray)
+      const killed = last(settleBetray(c.game, m, 'win', 'kill').game)
+      expect(killed).toMatchObject({ death: { reason: '被你斩杀' }, deathKnown: true })
+      expect(() => settleBetray(c.game, m, 'win')).toThrow()
+    }
+  })
+
+  it('旁观他输了：30% 当场身亡；生人旁观什么也不发生', () => {
+    let lost = 0
+    let died = 0
+    for (let i = 0; i < 6000; i++) {
+      const c = reunite('clash', 0, i)
+      if (c.meeting.fight!.watchWin) {
+        expect(c.meeting.fight!.watchDeath).toBe(false)
+        continue
+      }
+      lost++
+      const p = last(settleWatch(c.game, c.meeting).game)
+      if (c.meeting.fight!.watchDeath) {
+        died++
+        expect(p.deathKnown).toBe(true)
+        expect(p.death).toBeDefined()
+      } else expect(p.death).toBeUndefined()
+    }
+    expect(Math.abs(died / lost - 0.3)).toBeLessThan(0.03)
+    const stranger = meet(base, 'fight')
+    expect(settleWatch(stranger.game, stranger.meeting)).toEqual({ game: stranger.game, events: [] })
+  })
+
+  it('挑衅 / 偷袭：对手就是他、不打折、没有战利品；斩杀标已故，放过加 20，落败脱身不改', () => {
+    for (const kind of ['provoke', 'ambush'] as const) {
+      const c = reunite(kind, -70)
+      const { plan } = planFeud(c.game, c.meeting)
+      expect(plan.enemyRealm).toMatchObject({ realmId: 'lianti', stage: 0 })
+      expect(plan.enemyPower / basePower(c.meeting.person.realm)).toBeGreaterThanOrEqual(0.9 - 1e-9)
+      expect(plan.hasLoot).toBe(false)
+      const killed = settleFeud(c.game, c.meeting, 'win', 'kill')
+      expect(last(killed.game)).toMatchObject({ death: { reason: '被你斩杀' }, deathKnown: true })
+      expect(last(settleFeud(c.game, c.meeting, 'win', 'spare').game).favor).toBe(-50)
+      expect(last(settleFeud(c.game, c.meeting, 'defeat').game).favor).toBe(-70)
+      expect(last(settleFeud(c.game, c.meeting, 'escape').game).favor).toBe(-70)
+      expect(() => settleFeud(c.game, c.meeting, 'win')).toThrow()
+    }
+  })
+
+  it('玩家可见的文字不出现好感数字', () => {
+    const c = reunite('clash', -70)
+    const out = [
+      settleHelp(c.game, c.meeting, 'win'),
+      settleWatch(c.game, c.meeting),
+      settleBetray(c.game, c.meeting, 'win', 'spare'),
+      settleFeud(c.game, c.meeting, 'win', 'spare'),
+      settleReunion(c.game, c.meeting),
+    ]
+    for (const r of out) {
+      expect(texts(r.events)).not.toMatch(/\d|好感/)
+      expect(last(r.game).deeds.map((d) => d.text).join('')).not.toMatch(/\d|好感/)
+    }
+  })
+
+  it('被抢的行商记成仇人：好感 −80，相遇地是当前地点', () => {
+    const seed = { name: '赵四', title: '行脚商', personality: '精明', look: '挑着担子', abilities: ['短棍'], female: false, realm: { realmId: 'lianti', stage: 1, cultivation: 0 } }
+    const r = addFoe(base, seed, '你抢了对方的货')
+    const p = last(r.game)
+    expect(p).toMatchObject({ ...seed, id: 'p-1', favor: -80, deeds: [{ text: '你抢了对方的货' }] })
+    expect(p.home.regionIds).toEqual(locationChain(base).map((x) => x.region.id))
+    expect(personInReach(r.game, p)).toBe(true)
+    expect(r.game.social.nextId).toBe(2)
+    expect(texts(r.events)).not.toMatch(/\d|好感/)
   })
 })
 

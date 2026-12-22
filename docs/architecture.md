@@ -125,7 +125,7 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
   - 旧路径兼容：`game/attributes.ts` 只剩一行转导出（`export * from '../modules/realm/attributes'`），`game/index.ts` 仍然 `export *` 它，旧的 import 路径照样能用，没有改引用。属性单测迁到 `modules/realm/attributes.test.ts`，旧位置的 `game/attributes.test.ts` 只检查转导出；另有一条检查 `ATTRIBUTES` 里每一项都能在 `playerAttributes` 的结果里找到。
 - **物品与行囊**（作者定的规则，数值草稿都在 `game/items.ts` 顶部，作者可改）：
   - **数据结构**：`game/item.ts` 的 `itemSchema` 是 AI 输出（只有 `name`、`kind` 两到四字、`description`）；`Item` 再加 `id`、`category`（`consumable` 消耗品 / `artifact` 实物）、`effect`（`null` 表示没有效果，旧物品才会这样）、`grade`（品级即境界 id）、`obtainedYear`，后四项由代码在放进行囊时填入。`GameState.inventory: Item[]`，`GameState.buffs = { breakthroughBonus, healCharges }`（消耗品留下的效果，新游戏为 0）。
-  - **掉落**：`planBattle` 掷出 `lootGrade` 后，再按 `ITEMS` 的权重掷 `lootCategory` 和 `lootEffect`（交际效果权重为 0，暂不掉落，等交际二期再给）；作者定炼体境没有实物和功法：品级在 `ITEMS.consumableOnlyGrades`（炼体）里的物品掷到实物时改成消耗品（`rollLootTraits(rng, grade)`，战斗掉落和机缘拾得共用）；作者定苍穹境以上（轮回境起）没有功法、以后由其他模块替代：品级高于 `ITEMS.techniqueMaxGrade`（苍穹）的实物掷效果时功法权重为 0；`lootPromptText(plan)` 生成 `enemy.md` 的 `loot` 变量，如「有，品级：星辰境，类别：实物，效果：战斗中有几率提高胜率」，没有战利品是「无」。`enemySchemaFor(hasLoot)` 在带战利品时要求 `loot` 必填；`applyBattleResult` 只有胜利且有战利品才放进行囊。
+  - **掉落**：`planBattle` 掷出 `lootGrade` 后，再按 `ITEMS` 的权重掷 `lootCategory` 和 `lootEffect`（交际效果权重为 0，暂不掉落，是否开放待作者定）；作者定炼体境没有实物和功法：品级在 `ITEMS.consumableOnlyGrades`（炼体）里的物品掷到实物时改成消耗品（`rollLootTraits(rng, grade)`，战斗掉落和机缘拾得共用）；作者定苍穹境以上（轮回境起）没有功法、以后由其他模块替代：品级高于 `ITEMS.techniqueMaxGrade`（苍穹）的实物掷效果时功法权重为 0；`lootPromptText(plan)` 生成 `enemy.md` 的 `loot` 变量，如「有，品级：星辰境，类别：实物，效果：战斗中有几率提高胜率」，没有战利品是「无」。`enemySchemaFor(hasLoot)` 在带战利品时要求 `loot` 必填；`applyBattleResult` 只有胜利且有战利品才放进行囊。
   - **消耗品**：`useItem(game, itemId)` 用一次就从行囊移除。`exp` 走外部经验（可越过临破，数值 = 当前小境界所需修为 × 0.15 × 品级倍率）；`breakthrough` 把成功率加成记进 `buffs.breakthroughBonus`（可叠加），`breakthrough()` 把它和传入的 `pillBonus` 相加，不论成败都清零，最终仍受 `maxRate` 限制；`heal` 使 `healCharges + 1`，战斗落败时消耗一次，免掉养伤年数。品级倍率：同境界 1，每高一个大境界 +1，低于主角每低一个大境界减半（`gradePower`）。实物和没有效果的物品调用 `useItem` 报错。
   - **实物**：被动生效，不需要装备，各自独立掷骰。`artifactTriggerChance(item, realmId)`：品级低于主角大境界为 0（失效），否则 `min(0.2 + 0.1 × 高出的大境界数, 0.8)`；`rollArtifacts(game, 'combat' | 'meditation' | 'social')` 只掷当前模块里有效的实物，返回触发的实物和更新了 rng 的 `game`。失效的实物以后可分解、买卖、送人，等相关模块再做，界面只写「待实现」。
   - **小境界**（用户 2026-12-08 定；数值草稿，作者可改，在 `ITEMS.stageWeight` / `ITEMS.stageOffsetWeights` 和交易的 `stageValueFactor`）：除消耗品外的实物（触发型、属性实物、无效果的实物）和功法都带小境界 `Item.stage?: number` / `Technique.stage?: number`（下标 0 起；消耗品不写；缺的按 0，数值和加小境界之前完全一样），用来区分同一大境界内的强弱。
@@ -195,7 +195,7 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
     |  |  | 天灾 `calamity` 0.05 | 不可避开（叙事先写预兆再执行） | 占位 |
     | 任务 `quest` 0.35 | 任务 `quest` 1（待定义） | — | 出卡，可避开 | 占位 |
     | 交易 `trade` 0.15 | 普通行商 `merchant` 0.7916 / 劫匪假扮 `bandit` 0.1042 / 神秘商人 `mystic` 0.1042（后两者每次游历各约 1.5%） | — | 出卡，可避开 | 已实现（取代原 `TRADE.who`） |
-    | 交际 `social` 0.10 | 熟人重逢（按人脉单独掷）或生人：策略选择 / 擦肩而过 / 点头之交 / 正与人交战 | — | 出卡，可避开（绕道不扣运） | 一期已实现（`docs/social.md`） |
+    | 交际 `social` 0.10 | 熟人重逢（按人脉单独掷）或生人：策略选择 / 擦肩而过 / 点头之交 / 正与人交战 | — | 出卡，可避开（只有绕开仇人挑衅扣运）；仇人偷袭不出卡、直接开打 | 已实现（`docs/social.md`） |
     | 宗门 `sect` 0.10 | 宗门 `sect` 1（待定义） | — | 出卡，可避开 | 占位 |
     | 战斗 `combat` 0.05 | 遭遇战 `skirmish` 1 | — | 出卡，按 `unavoidableChance`（0.25）掷能否避开 | 已实现 |
 
@@ -243,8 +243,8 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
 - **AI 文字**：`prompts/encounter.md`（每场一次 fast 档：称呼、气派、开场白、手段、每件货的名称与描述、抢夺与黑吃黑各结局台词，结局写明「你赢 / 你输 / 你逃走」的视角）与 `prompts/haggle.md`（每次讨价一次：场景、线索、3–4 个暗藏评级的选项和反应，和战斗抉择同构）。校验不含数字、代词与性别一致、件数一致；超时约 25 秒、报错或校验不过就退回离线词池，界面小字标「离线示例」。提示词引用境界描述和地图层级（`MAP_SCALES`）。
 - **战斗接入**：`planBattle(game, { offset, noLoot })` 指定对手的小境界偏移（弱一境 −1 / 同境界 0 / 强一境 +1）、不带战利品；前端 `startBattle({ plan, opponent })` 传入已知对手就不再生成敌人，返回结果（胜 / 逃 / 败，已按战斗规则结算）交给交易流程再结算钱财。两个选项都不传时战斗行为不变。
 - **前端**：`events/trade.ts` → `trade/flow.ts`（流程、AI 调用、开发模式的 `activeDev()?.tradeWho / tradeHaggle` 强制项）→ `trade/TradePanel.tsx`（挂在行动区，替换操作栏）。交易期间置 `wanderBusy` 挡住游历和前往；交易不耗时，离开后这次游历结束。行囊面板顶部显示钱包。
-- **熟人买卖**（`trade/acquaintance.ts`，数值草稿，用户 2026-12-10 定规则；纯函数，交际模块接入后调用）：好感 20 起能交易，`favorFactor` 把 20–100 折成 0–1，各系数按它线性插值。结算方式由 `rollAcquaintancePayMode` 随机：「只能物」概率 = 0.2 + 0.08 × 对方比主角高的大境界数，夹在 0.1–0.45，所以「钱或物」始终是大头。买价 = 估值 × 1.0→0.8，卖价 = 估值 × 0.6→0.9，保留 3 位有效数字。置换用 `judgeSwap` 比较隐藏估值：对方给你每件物品的估价带 ±15% 误差，要价 = 对方物品估值 × 1.15→0.85；比值 ≥ 1 成交，[0.85, 1) 按比例概率成交（神态犹豫），低于 0.85 拒绝；随机数消耗固定为件数 + 1。
-- **第二期待做**：地图市集、拍卖会、截杀、败敌赎命；放走行商记入人脉（人脉模块未接入，现在只写叙事）。
+- **熟人买卖**（`trade/acquaintance.ts`，数值草稿，用户 2026-12-10 定规则；纯函数，由交际的熟人相遇进入时调用）：好感 20 起能交易，`favorFactor` 把 20–100 折成 0–1，各系数按它线性插值。结算方式由 `rollAcquaintancePayMode` 随机：「只能物」概率 = 0.2 + 0.08 × 对方比主角高的大境界数，夹在 0.1–0.45，所以「钱或物」始终是大头。买价 = 估值 × 1.0→0.8，卖价 = 估值 × 0.6→0.9，保留 3 位有效数字。置换用 `judgeSwap` 比较隐藏估值：对方给你每件物品的估价带 ±15% 误差，要价 = 对方物品估值 × 1.15→0.85；比值 ≥ 1 成交，[0.85, 1) 按比例概率成交（神态犹豫），低于 0.85 拒绝；随机数消耗固定为件数 + 1。
+- **第二期待做**：地图市集、拍卖会、截杀、败敌赎命；（抢夺后放走的行商记入人脉、熟人买卖与置换已随交际实现，见 `docs/social.md`）。
 
 ## 15. 去重缓存与按境界关联地域（用户 2026-12-08 定）
 

@@ -3,6 +3,7 @@
 import {
   DEFAULT_DAO_STEPS,
   artifactEvent,
+  gainExternalExperience,
   rememberRecent,
   rollPassives,
   sceneEntry,
@@ -10,10 +11,11 @@ import {
   type GameEvent,
   type GameState,
 } from '../../game'
+import { describePendingItem, fallbackItemData, grantItem, rollLootTraits } from '../../game/loot'
 import { nextRandom } from '../../random'
 import { COMBAT, enemyRealmFor, planBattle, type BattleOutcome, type BattlePlan } from '../combat'
 import type { SocialEvent } from '../events'
-import { locationChain, locationLabel, locationTerrainText } from '../map'
+import { locationTerrainText } from '../map'
 import {
   REALMS,
   basePower,
@@ -26,10 +28,11 @@ import {
   winChanceByPower,
   type RealmState,
 } from '../realm'
+import { companionAllies } from './companions'
 import { SOCIAL } from './data'
-import { catchUpPerson, referenceLifespan } from './people'
+import { catchUpPerson, currentHome, leaveParty, meetAgain, rollBornYear, rollTalent } from './people'
 import { offlineMeetingText } from './texts'
-import type { MeetRating, Meeting, Person, StrangerKind, Talent } from './types'
+import type { AcquaintanceKind, MeetRating, Meeting, Person, StrangerKind } from './types'
 
 /** [lo, hi] 的整数（含两端） */
 function rollInt(rng: number, [lo, hi]: readonly [number, number]): [number, number] {
@@ -68,15 +71,8 @@ function rollStranger(game: GameState): [Person, number] {
   realm.cultivation = Math.floor(requiredCultivation(realm) * c * SOCIAL.cultivationMaxRatio)
 
   const [f, r3] = nextRandom(r2)
-  const [t, r4] = nextRandom(r3)
-  let talent = 0
-  for (let acc = 0; talent < SOCIAL.talents.length - 1; talent++) {
-    acc += SOCIAL.talents[talent]!.weight
-    if (t < acc) break
-  }
-  const [a, r5] = nextRandom(r4)
-  const [lo, hi] = SOCIAL.ageRatio
-  const age = Math.max(SOCIAL.minAge, Math.round(referenceLifespan(realmId) * (lo + (hi - lo) * a)))
+  const [talent, r4] = rollTalent(r3)
+  const [bornYear, r5] = rollBornYear(r4, realmId, year)
 
   const person: Person = {
     id: '',
@@ -86,14 +82,14 @@ function rollStranger(game: GameState): [Person, number] {
     look: '',
     abilities: [],
     female: f < SOCIAL.femaleChance,
-    talent: talent as Talent,
+    talent,
     realm,
-    bornYear: year - age,
+    bornYear,
     favor: 0,
     metYear: year,
     updatedYear: year,
     seen: { year, realm },
-    home: { regionIds: locationChain(game).map((x) => x.region.id), placeText: locationLabel(game) ?? '不知何处' },
+    home: currentHome(game),
     deeds: [],
   }
   return [person, r5]
@@ -118,20 +114,40 @@ function rollFight(rng: number, person: Person): [NonNullable<Meeting['fight']>,
   return [{ foeRealm, watchWin }, r3]
 }
 
-/** 开始一次相遇（事件卡上选了「前去一探」）；文字先用离线文案 */
+/** 开始一次相遇（事件卡上选了「前去一探」，偷袭直接开始）；文字先用离线文案 */
 export function createMeeting(game: GameState, event: SocialEvent): { game: GameState; meeting: Meeting } {
   const playerRealmId = game.realm.realmId
   if (event.path[0] === 'acquaintance') {
     const found = game.social.people.find((p) => p.id === event.personId)
     if (!found) throw new Error('人脉里没有这个人')
     const [person, r1] = catchUpPerson(found, game.time.year, game.rng)
+    const kind = (event.path[1] ?? 'reunion') as AcquaintanceKind
     const base: Omit<Meeting, 'text' | 'source'> = {
-      kind: 'reunion',
+      kind,
       person,
       playerRealmId,
       reunion: { years: game.time.year - person.seen.year, realmBefore: person.seen.realm, realmNow: person.realm },
     }
-    const { text, rng } = offlineMeetingText(base, r1)
+    let r = r1
+    if (kind === 'clash') {
+      const [fight, r2] = rollFight(r, person)
+      r = r2
+      // 旁观且他输了时会不会当场身亡，开打前就定好
+      let watchDeath = false
+      if (!fight.watchWin) {
+        const [v, r3] = nextRandom(r)
+        r = r3
+        watchDeath = v < SOCIAL.clashDeathChance
+      }
+      base.fight = { ...fight, watchDeath }
+    }
+    if (kind === 'gift') {
+      // 品级是对方当前大境界，小境界参照对方
+      const [traits, r2] = rollLootTraits(r, person.realm.realmId, person.realm)
+      r = r2
+      base.gift = { grade: person.realm.realmId, ...traits }
+    }
+    const { text, rng } = offlineMeetingText(base, r)
     const people = game.social.people.map((p) => (p.id === person.id ? person : p))
     return { game: { ...game, rng, social: { ...game.social, people } }, meeting: { ...base, text, source: 'offline' } }
   }
@@ -144,9 +160,13 @@ export function createMeeting(game: GameState, event: SocialEvent): { game: Game
   return { game: { ...game, rng: filled.rng }, meeting: { ...base, person: filled.person, text: filled.text, source: 'offline' } }
 }
 
-/** 这次相遇的场景和人名写进去重缓存 */
+/** 这次相遇的场景、人名（和赠与的物品名）写进去重缓存 */
 export function rememberMeeting(game: GameState, m: Meeting): GameState {
-  return rememberRecent(game, { scenes: m.text.scene ? [sceneEntry(m.text.scene, m.text.mood)] : [], characters: [m.person.name] })
+  return rememberRecent(game, {
+    scenes: m.text.scene ? [sceneEntry(m.text.scene, m.text.mood)] : [],
+    characters: [m.person.name],
+    items: [m.text.gift?.name],
+  })
 }
 
 /** 把生人记入人脉：分配 id，写好感、相识年份和第一条往来 */
@@ -174,22 +194,100 @@ export function settleNod(game: GameState, m: Meeting): ActionResult {
   return addPerson({ ...game, rng }, m, favor, `在${m.person.home.placeText}与你点头相识`)
 }
 
+/** 人脉里的这个人（生人或已删掉的返回 undefined） */
+const known = (game: GameState, m: Meeting): Person | undefined => game.social.people.find((p) => p.id === m.person.id)
+
+const say = (text: string): GameEvent => ({ kind: 'system', text })
+
+/** 他死在主角面前或手下：写身亡、标已知、结束同行 */
+function markDead(game: GameState, id: string, reason: string): GameState {
+  const people = game.social.people.map((p) =>
+    p.id === id ? { ...leaveParty(p), death: { year: game.time.year, reason }, deathKnown: true } : p,
+  )
+  return { ...game, social: { ...game.social, people } }
+}
+
 /** 叙旧：好感增加，更新最后一次见到的样子，记一条往来 */
 export function settleReunion(game: GameState, m: Meeting): ActionResult {
-  const found = game.social.people.find((p) => p.id === m.person.id)
+  const found = known(game, m)
   if (!found) return { game, events: [] }
-  const year = game.time.year
-  const next: Person = {
-    ...found,
-    favor: found.favor + SOCIAL.favorReunion,
-    updatedYear: Math.max(found.updatedYear, year),
-    seen: { year, realm: found.realm },
-    deeds: [...found.deeds, { year, text: m.text.change || '与你叙了叙旧' }].slice(-SOCIAL.deedLimit),
-  }
-  const people = game.social.people.map((p) => (p.id === next.id ? next : p))
   return {
-    game: { ...game, social: { ...game.social, people } },
-    events: [{ kind: 'system', text: found.favor < 0 ? `你与${next.name}又打了个照面` : `你与${next.name}叙了一番旧` }],
+    game: meetAgain(game, found.id, { favor: SOCIAL.favorReunion, deed: m.text.change || '与你叙了叙旧' }),
+    events: [say(found.favor < 0 ? `你与${found.name}又打了个照面` : `你与${found.name}叙了一番旧`)],
+  }
+}
+
+/** 论道：得当前小境界所需修为的一部分（外部修为），不改好感 */
+export function settleDiscuss(game: GameState, m: Meeting): ActionResult {
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  const amount = Math.round(requiredCultivation(game.realm) * SOCIAL.discussExpRatio)
+  const gained = gainExternalExperience(meetAgain(game, found.id, { deed: '与你坐而论道' }), amount, '论道')
+  return { game: gained.game, events: [say(`与${found.name}论道一场，各有所得`), ...gained.events] }
+}
+
+/** 赠与：掷好的物品放进行囊（文字没给物品名时用占位名），不改好感 */
+export function settleGift(game: GameState, m: Meeting): ActionResult {
+  const found = known(game, m)
+  if (!found || !m.gift) return { game, events: [] }
+  const { game: g, item } = grantItem(game, m.gift, m.text.gift ?? fallbackItemData(m.gift))
+  return {
+    game: meetAgain(g, found.id, { deed: `赠你一件${item.name}` }),
+    events: [say(`${found.name}赠你「${item.name}」（${describePendingItem(m.gift).grade}·${item.kind}）`)],
+  }
+}
+
+/** 买卖与置换结束后调用：物品和钱已由交易模块结算，这里只更新见面记录和往来 */
+export function settleTrade(game: GameState, m: Meeting, traded: boolean): ActionResult {
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  return { game: meetAgain(game, found.id, { deed: traded ? '与你做了一笔买卖' : '拿出货物与你看了看' }), events: [] }
+}
+
+/** 正与人交战时按好感分档：好友 / 一般 / 仇人 */
+function clashTier(favor: number): 'friend' | 'normal' | 'foe' {
+  if (favor >= SOCIAL.friendFavor) return 'friend'
+  return favor <= SOCIAL.foeFavor ? 'foe' : 'normal'
+}
+
+/** 旁观：生人什么也不发生；熟人按好感分档改好感，他输了时可能当场身亡 */
+export function settleWatch(game: GameState, m: Meeting): ActionResult {
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  const { watchWin, watchDeath } = fightOf(m)
+  const g = meetAgain(game, found.id, { favor: SOCIAL.clashFavor.watch[clashTier(found.favor)], deed: '与人交手，你在一旁没有出手' })
+  if (watchWin || !watchDeath) return { game: g, events: [] }
+  return { game: markDead(g, found.id, '与人交手时战死'), events: [say(`你亲眼看着${found.name}倒在对手手下`)] }
+}
+
+/** 仇人挑衅 / 偷袭：对手就是他，战力不打折，不带战利品 */
+export function planFeud(game: GameState, m: Meeting): { game: GameState; plan: BattlePlan } {
+  const terrain = locationTerrainText(game)
+  return planBattle(game, {
+    ...(terrain ? { terrain } : {}),
+    enemyRealm: m.person.realm,
+    kind: m.person.title || '修士',
+    noLoot: true,
+  })
+}
+
+/** 挑衅 / 偷袭结算：打赢必须给 fate（斩杀直接标已故，放过加好感）；落败、脱身不改好感 */
+export function settleFeud(game: GameState, m: Meeting, outcome: BattleOutcome, fate?: 'kill' | 'spare'): ActionResult {
+  if (outcome === 'win' && !fate) throw new Error('打赢后要决定斩杀还是放过')
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  const way = m.kind === 'ambush' ? '暗中偷袭你' : '拦路向你挑衅'
+  if (outcome !== 'win') {
+    const deed = outcome === 'defeat' ? `${way}，将你击败` : `${way}，你脱身离去`
+    return { game: meetAgain(game, found.id, { deed }), events: [] }
+  }
+  if (fate === 'kill') {
+    const g = meetAgain(game, found.id, { deed: `${way}，被你斩杀` })
+    return { game: markDead(g, found.id, '被你斩杀'), events: [say(`${found.name}死在你手下`)] }
+  }
+  return {
+    game: meetAgain(game, found.id, { favor: SOCIAL.favorFeudSpare, deed: `${way}，落败后被你放过` }),
+    events: [say(`你放过了${found.name}`)],
   }
 }
 
@@ -226,9 +324,9 @@ function fightOf(m: Meeting): NonNullable<Meeting['fight']> {
 /** 相助时他能出的力 */
 const allyPower = (p: Person): number => basePower(p.realm) * SOCIAL.allyPowerRatio
 
-/** 两个按钮旁的实力对比，各一句话 */
+/** 两个按钮旁的实力对比，各一句话（同行者的力也算在内） */
 export function fightPreview(game: GameState, m: Meeting): { help: string; betray: string } {
-  const mine = playerPower(game)
+  const mine = companionAllies(game).reduce((sum, a) => sum + a.power, playerPower(game))
   const { foeRealm } = fightOf(m)
   return {
     help: `${powerComparisonText((mine + allyPower(m.person)) / basePower(foeRealm), false)}（与${m.person.name}联手）`,
@@ -266,17 +364,36 @@ export function betrayOpponent(m: Meeting): { name: string; title: string; appea
   return { name, title, appearance: look, abilities, scene: m.text.scene, mood: m.text.mood }
 }
 
-/** 相助结算：不论胜负都记入人脉 */
+/** 相助结算：不论胜负，生人记入人脉，熟人按好感分档加好感 */
 export function settleHelp(game: GameState, m: Meeting, outcome: BattleOutcome): ActionResult {
-  return outcome === 'win'
-    ? addPerson(game, m, SOCIAL.favorHelpWin, '你出手相助，与之并肩退敌')
-    : addPerson(game, m, SOCIAL.favorHelpFail, '你出手相助，两人各自脱身')
+  const won = outcome === 'win'
+  const deed = won ? '你出手相助，与之并肩退敌' : '你出手相助，两人各自脱身'
+  if (!m.person.id) return addPerson(game, m, won ? SOCIAL.favorHelpWin : SOCIAL.favorHelpFail, deed)
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  return {
+    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.help[clashTier(found.favor)], deed }),
+    events: [say(won ? `你与${found.name}并肩退敌` : `你与${found.name}各自脱身`)],
+  }
 }
 
-/** 落井下石结算：打赢必须给 fate（斩杀不记入人脉，放走记入）；没打赢记入 */
+/** 落井下石结算：打赢必须给 fate（斩杀：生人不记入、熟人标已故；放走记入）；没打赢记入 */
 export function settleBetray(game: GameState, m: Meeting, outcome: BattleOutcome, fate?: 'kill' | 'spare'): ActionResult {
-  if (outcome !== 'win') return addPerson(game, m, SOCIAL.favorBetrayFail, '你趁人之危对其出手，未能得逞')
-  if (!fate) throw new Error('打赢后要决定斩杀还是放走')
-  if (fate === 'kill') return { game, events: [{ kind: 'system', text: `${m.person.name}死在你手下` }] }
-  return addPerson(game, m, SOCIAL.favorBetraySpare, '你趁人之危将其击败，又放其离去')
+  if (outcome === 'win' && !fate) throw new Error('打赢后要决定斩杀还是放走')
+  const deed = outcome === 'win' ? '你趁人之危将其击败，又放其离去' : '你趁人之危对其出手，未能得逞'
+  const killed = outcome === 'win' && fate === 'kill'
+  if (!m.person.id) {
+    if (killed) return { game, events: [say(`${m.person.name}死在你手下`)] }
+    return addPerson(game, m, outcome === 'win' ? SOCIAL.favorBetraySpare : SOCIAL.favorBetrayFail, deed)
+  }
+  const found = known(game, m)
+  if (!found) return { game, events: [] }
+  if (killed) {
+    const g = meetAgain(game, found.id, { deed: '你趁人之危，将其斩杀' })
+    return { game: markDead(g, found.id, '被你斩杀'), events: [say(`${found.name}死在你手下`)] }
+  }
+  return {
+    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.betray[clashTier(found.favor)], deed }),
+    events: [say(`${found.name}记下了这笔账`)],
+  }
 }

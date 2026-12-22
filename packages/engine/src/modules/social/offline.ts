@@ -1,6 +1,6 @@
 // 交际的离线词池（AI 超时或没配置时用）【Claude 起草，作者可改】。只放文字，不放规则和数值。
 // 文案里的 {ta} 换成「他 / 她」，{name} 换成对方姓名，{title} 换成对方身份。所有文字不含数字；指代交手的另一方只写「对手」「那人」。
-import type { FightLines, MeetRating } from './types'
+import type { FeudLines, FightLines, MeetRating } from './types'
 
 export const MALE_NAMES = [
   '周大山', '陈守义', '刘三河', '赵长根', '王有田', '李茂生', '张石头', '孙广福', '吴青松', '郑怀安', '冯远舟', '沈默言',
@@ -317,4 +317,108 @@ export const REUNION_NARRATIONS: Record<'friendly' | 'hostile', Record<'progress
 export const REUNION_CHANGES: Record<'progressed' | 'same', readonly string[]> = {
   progressed: ['这些年{ta}闭关苦修，终于更进一步', '{ta}说曾遇上一场机缘，修为长进不少', '{ta}四处历练，几经生死后有所突破'],
   same: ['这些年{ta}四处奔走，修为仍停在原处', '{ta}忙于俗务，日子过得平平淡淡', '{ta}说瓶颈难破，正在寻访门路'],
+}
+
+export const DISCUSS_NARRATIONS: readonly string[] = [
+  '{name}邀你对坐论道。{ta}将这些年的体悟细细道来，你听到紧要处，只觉心头豁然开朗。',
+  '你与{name}寻了处清静地方，彼此印证修行心得。一番长谈下来，你对脚下的路看得更清了。',
+  '{name}见你便笑，说正有一处关隘想与人参详。两人越谈越深，不觉天色已换，各有所得。',
+]
+
+export const GIFT_NARRATIONS: readonly string[] = [
+  '{name}寒暄几句，取出{item}塞到你手中，说是特意替你留着的。',
+  '临别时{name}叫住你，将{item}递了过来。{ta}说放在自己手里也是闲着，不许你推辞。',
+  '{name}从行囊里翻出{item}，笑说故人相见，总不能让你空手而回。',
+]
+
+/** 赠物的名字（离线用），按类别分；描述由 texts.ts 按效果补 */
+export const GIFT_NAMES: Record<'consumable' | 'artifact' | 'technique', readonly { name: string; kind: string }[]> = {
+  consumable: [
+    { name: '青瓶丹', kind: '丹药' },
+    { name: '温脉散', kind: '药散' },
+    { name: '凝露丸', kind: '丹药' },
+    { name: '赤须果', kind: '灵果' },
+  ],
+  artifact: [
+    { name: '旧铜佩', kind: '佩饰' },
+    { name: '云纹护腕', kind: '护具' },
+    { name: '守心玉', kind: '玉佩' },
+    { name: '乌木短尺', kind: '器物' },
+  ],
+  technique: [
+    { name: '归息诀残卷', kind: '功法' },
+    { name: '听风手记', kind: '功法' },
+    { name: '抱元图', kind: '功法' },
+    { name: '回环剑谱', kind: '剑谱' },
+  ],
+}
+
+/** 熟人正与人交战：按关系分三类。watch 按胜负和生死分三种 */
+export interface OfflineClash {
+  narration: string
+  lines: Omit<FightLines, 'watch'> & { watch: { win: string; lose: string; death: string } }
+}
+
+const CLASH_SHARED = {
+  watch: {
+    win: '你隐在一旁静观，{name}卖了个破绽，反手将对手逼退，收势之后匆匆离去。',
+    lose: '你隐在一旁静观，{name}渐渐招架不住，虚晃一招负伤逃走了。',
+    death: '你隐在一旁静观，{name}一招失手，被对手击中要害，当场身亡。',
+  },
+  betray: '你看准空当，忽然出手直取{name}的后心，{ta}惊怒回身。',
+  betrayWin: '{ta}终于支撑不住，跌坐在地，死死盯着你。',
+  betrayFail: '{ta}拼着受伤冲开一条路，回头深深看了你一眼，恨声远去。',
+  kill: '你下了杀手，{name}再也没能起来。',
+  spare: '你收了手。{name}一言不发，踉跄着走远，眼里的恨意却没有消。',
+} as const
+
+export const OFFLINE_CLASHES: Record<'friend' | 'plain' | 'foe', OfflineClash> = {
+  friend: {
+    narration: '前方劲风呼啸，你定睛一看，被对手缠住的正是{name}。{ta}瞥见是你，眼中一亮。',
+    lines: {
+      ...CLASH_SHARED,
+      helpWin: '你与{name}前后夹击，对手败退而走。{ta}长舒一口气，拍着你的肩道还是你靠得住。',
+      helpFail: '对手攻势太猛，你们只得各寻退路。临分开时，{name}仍高声叫你保重。',
+    },
+  },
+  plain: {
+    narration: '喝骂声自前方传来，独力招架来敌的竟是{name}。{ta}也认出了你，却腾不出手招呼。',
+    lines: {
+      ...CLASH_SHARED,
+      helpWin: '你挺身抢上，与{name}并肩将对手击退。{ta}抹了把汗，郑重向你道谢。',
+      helpFail: '对手实在棘手，你掩着{name}且战且退，到了开阔处各自脱身。{ta}远远向你抱了抱拳。',
+    },
+  },
+  foe: {
+    narration: '前方有人斗法，被逼得节节后退的正是与你结怨的{name}。{ta}看见你，脸色顿时难看起来。',
+    lines: {
+      ...CLASH_SHARED,
+      helpWin: '你出手逼退对手。{name}愣在原地，半晌才别过脸去，硬邦邦地挤出一声多谢。',
+      helpFail: '你出手搅乱战局，两人各自脱身。{name}回头看你，神色错愕，到底没说出话来。',
+    },
+  },
+}
+
+export interface OfflineFeud {
+  narration: string
+  lines: FeudLines
+}
+
+const FEUD_LINES: FeudLines = {
+  win: '{name}终于支撑不住，跌坐在地，抬眼望着你，等你发落。',
+  lose: '你败下阵来。{name}出了口恶气，冷笑几声，扬长而去。',
+  escape: '你虚晃一招抽身而走，将{name}的喝骂声远远抛在身后。',
+  kill: '你下了杀手，这段恩怨就此了结。',
+  spare: '你收了手。{name}神色复杂地看了你许久，转身离去。',
+}
+
+export const OFFLINE_FEUDS: Record<'provoke' | 'ambush', readonly OfflineFeud[]> = {
+  provoke: [
+    { narration: '{name}横身拦在路中，冷笑着提起旧事。{ta}说这笔账今日该算一算了。', lines: FEUD_LINES },
+    { narration: '一道熟悉的声音叫住了你。{name}扬着下巴走近，话里句句带刺，分明是要逼你动手。', lines: FEUD_LINES },
+  ],
+  ambush: [
+    { narration: '背后劲风骤起，你侧身避开要害，只见{name}自暗处扑出，眼中满是恨意。', lines: FEUD_LINES },
+    { narration: '四下忽然静得异样。{name}从藏身处杀出，{ta}显然已在此等候多时。', lines: FEUD_LINES },
+  ],
 }

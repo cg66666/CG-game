@@ -1,23 +1,31 @@
-// 交易流程（第一期：游历「交易」事件里的路遇行商）。
-// 掷来人与货物（引擎 createEncounter）→ AI 写文字（失败退回离线词池）→ 玩家买、卖、讨价、抢夺或绕开 → 离开后这次游历结束。
+// 交易流程：游历「交易」事件里的路遇行商，和交际里熟人的买卖与置换（runFriendTrade）。
+// 掷来人与货物（引擎 createEncounter / createFriendEncounter）→ AI 写文字（失败退回离线文案）→ 玩家买、卖、置换、讨价、抢夺或绕开 → 离开后返回。
 // 数值全由引擎算，这里只管调用 AI、更新界面状态和往叙事里追加条目。交易不耗时（抢夺、黑吃黑的战斗按战斗规则结算）。
 import {
   TRADE,
   HAGGLE_RATING_LABELS,
+  addFoe,
   ambushOnBuy,
   applyEncounterText,
+  applyFriendText,
+  attitudeText,
   buyGood,
   canRob,
   checkBuy,
   checkSell,
+  checkSwap,
   createEncounter,
+  createFriendEncounter,
   encounterOpponent,
   encounterPromptVars,
   encounterTextSchemaFor,
+  friendPromptVars,
+  friendTextSchemaFor,
   haggleBlockReason,
   haggleChoiceSchemaFor,
   hagglePromptVars,
   locationTerrainText,
+  merchantFoe,
   offlineHaggleChoice,
   rememberEncounter,
   parsePrompt,
@@ -29,7 +37,10 @@ import {
   settleBanditWin,
   settleRobWin,
   settleTradeLoss,
+  swapGood,
   type BattleOutcome,
+  type FoeSeed,
+  type FriendTextOutput,
   type GameState,
   type HaggleChoice,
   type PendingItem,
@@ -48,6 +59,10 @@ const store = () => useGameStore.getState()
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 let seq = 0
+/** 最近一场做成过买卖（买、卖、换任一）的交易 id */
+let dealtId: string | null = null
+
+type TradePromptName = 'encounter.md' | 'haggle.md' | 'friend.md'
 
 // ---- 提示词与 AI 调用 ----
 
@@ -57,7 +72,7 @@ interface LoadedPrompt {
   body: string
 }
 
-function loadTradePrompt(name: 'encounter.md' | 'haggle.md'): LoadedPrompt {
+function loadTradePrompt(name: TradePromptName): LoadedPrompt {
   const file = promptFiles.find((f) => f.moduleDir === 'trade' && f.name === name)
   if (!file) throw new Error(`找不到交易提示词 ${name}`)
   const { meta, body } = parsePrompt(file.source)
@@ -71,7 +86,7 @@ function render(p: LoadedPrompt, vars: Record<string, string>): ChatMessage[] {
 }
 
 /** 调 AI 生成结构化输出，超过 TRADE.generateTimeoutMs（约 25 秒）就放弃 */
-async function generate<T>(name: 'encounter.md' | 'haggle.md', label: string, vars: Record<string, string>, schema: Parameters<ReturnType<typeof getLlmClient>['generateObject']>[0]['schema']): Promise<T> {
+async function generate<T>(name: TradePromptName, label: string, vars: Record<string, string>, schema: Parameters<ReturnType<typeof getLlmClient>['generateObject']>[0]['schema']): Promise<T> {
   const p = loadTradePrompt(name)
   const notReady = checkReady(p.tier)
   if (notReady) throw new Error(notReady)
@@ -98,6 +113,17 @@ async function writeEncounter(game: GameState, enc: TradeEncounter): Promise<{ e
     const avoid = { characters: game.recent?.characters, items: game.recent?.items }
     const v = await generate<Parameters<typeof applyEncounterText>[1]>('encounter.md', 'trade:encounter', encounterPromptVars(game, enc), encounterTextSchemaFor(enc, avoid))
     return { encounter: applyEncounterText(enc, v) }
+  } catch (e) {
+    return { encounter: enc, reason: errorMessage(e) }
+  }
+}
+
+/** 熟人买卖的文字：AI 写成就替换离线文案，失败返回原遭遇和原因 */
+async function writeFriend(game: GameState, enc: TradeEncounter, attitude: string): Promise<{ encounter: TradeEncounter; reason?: string }> {
+  try {
+    const schema = friendTextSchemaFor(enc, { items: game.recent?.items })
+    const v = await generate<FriendTextOutput>('friend.md', 'trade:friend', friendPromptVars(game, enc, attitude), schema)
+    return { encounter: applyFriendText(enc, v) }
   } catch (e) {
     return { encounter: enc, reason: errorMessage(e) }
   }
@@ -186,6 +212,32 @@ export async function runTradeEncounter(who: TradeWho = 'normal'): Promise<void>
   await ended
 }
 
+/**
+ * 熟人买卖的入口（social/flow.ts 调用），离开交易后才返回。找不到人、对方已故、主角已坐化、正在交易或战斗时直接返回。
+ * 返回值 traded：这场有没有做成过买、卖、换中的任一笔。
+ */
+export async function runFriendTrade(personId: string): Promise<{ traded: boolean }> {
+  const st = store()
+  const person = st.game.social.people.find((p) => p.id === personId)
+  if (st.trade || st.combat || st.game.status === 'dead' || !person || person.death) return { traded: false }
+  const dev = activeDev()
+  const created = createFriendEncounter(st.game, person, { haggle: dev?.tradeHaggle ? dev.tradeHaggle === 'yes' : null })
+  st.setGame(created.game)
+  const id = `trade-${Date.now().toString(36)}-${++seq}`
+  st.setTrade({ id, encounter: null, view: { kind: 'shop' }, busy: `${person.name}取出几样东西，正在生成……` })
+  const ended = waitTradeEnd(id)
+
+  const written = await writeFriend(created.game, created.encounter, attitudeText(person.favor))
+  if (isCurrent(id)) {
+    const enc = written.encounter
+    store().setGame(rememberEncounter(store().game, enc))
+    store().patchTrade(id, { encounter: enc, busy: null, ...(written.reason ? { offlineReason: written.reason } : {}) })
+    store().appendEntry('narration', `你与${enc.text.nick}说起各自手头的东西。\n${enc.text.open}`)
+  }
+  await ended
+  return { traded: dealtId === id }
+}
+
 // ---- 买卖 ----
 
 /** 买下一件货；劫匪假扮的在掏钱时动手（黑吃黑） */
@@ -205,6 +257,7 @@ export function tradeBuy(goodId: string): void {
   }
   try {
     const r = buyGood(game, enc, goodId)
+    dealtId = t.id
     store().commitResult({ game: r.game, events: r.events })
     setEncounter(r.encounter)
   } catch (e) {
@@ -225,10 +278,37 @@ export function tradeSell(itemId: string): void {
   }
   try {
     const r = sellItem(game, enc, itemId)
+    dealtId = t.id
     store().commitResult({ game: r.game, events: r.events })
     setEncounter(r.encounter)
   } catch (e) {
     store().appendEntry('system', errorMessage(e))
+  }
+}
+
+/** 拿行囊里的 1–3 件东西换对方的一件货；提议过就返回 true（界面据此清掉已选），对方的神态和结果写进叙事 */
+export function tradeSwap(goodId: string, itemIds: string[]): boolean {
+  const t = current()
+  const enc = t?.encounter
+  if (!t || !enc || t.busy || t.view.kind !== 'shop') return false
+  const game = store().game
+  const check = checkSwap(game, enc, goodId, itemIds)
+  if (!check.ok) {
+    store().appendEntry('system', check.reason)
+    return false
+  }
+  const goodName = enc.goods.find((g) => g.id === goodId)!.data.name
+  const offered = itemIds.map((id) => game.inventory.find((i) => i.id === id)!.name).join('、')
+  try {
+    const r = swapGood(game, enc, goodId, itemIds)
+    if (r.verdict.accepted) dealtId = t.id
+    store().appendEntry('action', `置换：以${offered}换${goodName}`)
+    store().commitResult({ game: r.game, events: r.events })
+    setEncounter(r.encounter)
+    return true
+  } catch (e) {
+    store().appendEntry('system', errorMessage(e))
+    return false
   }
 }
 
@@ -289,7 +369,8 @@ export function tradePickHaggle(index: number): void {
     store().patchTrade(t.id, { encounter: r.encounter, view: { kind: 'shop' }, busy: null })
     store().appendEntry('action', `讨价：${option.text}`)
     store().appendEntry('narration', choice.reactions[r.reaction])
-    store().appendEntry('system', `讨价（${view.side === 'buy' ? '买入' : '卖出'}）${view.itemName}：${HAGGLE_RATING_LABELS[option.rating] ?? ''}，${r.summary}`)
+    const sideName = view.side === 'sell' ? '卖出' : enc.friend?.payMode === 'itemOnly' ? '置换' : '买入'
+    store().appendEntry('system', `讨价（${sideName}）${view.itemName}：${HAGGLE_RATING_LABELS[option.rating] ?? ''}，${r.summary}`)
   } catch (e) {
     store().appendEntry('system', errorMessage(e))
     setView({ kind: 'shop' })
@@ -334,6 +415,9 @@ export async function tradeRob(): Promise<void> {
   if (!t || !enc || t.busy || t.view.kind !== 'shop' || !canRob(enc)) return
   const id = t.id
   const L = enc.text.lines
+  // 开打前记下对方：境界按当时的主角算
+  const foe = merchantFoe(store().game, enc)
+  const ta = enc.female ? '她' : '他'
   store().appendEntry('action', '抢夺')
   store().appendEntry('narration', L.before)
   const outcome = await fight(id, enc, false)
@@ -350,7 +434,7 @@ export async function tradeRob(): Promise<void> {
     store().patchTrade(id, { encounter: r.encounter })
     showDialog('得胜', [winText, r.events[0]?.text ?? '', L.beg, '要怎么处置？'], [
       { label: '斩杀', primary: true, onClick: () => decide('kill') },
-      { label: '放走', onClick: () => decide('spare') },
+      { label: '放走', onClick: () => decide('spare', foe) },
     ])
     return
   }
@@ -364,16 +448,18 @@ export async function tradeRob(): Promise<void> {
   }
   store().appendEntry('narration', L.escape)
   store().appendEntry('system', '结算：一无所得')
+  store().commitResult(addFoe(store().game, foe, `你出手抢${ta}的货物，没能得手便抽身走了`))
   showDialog('逃脱', [L.escape, '结算：一无所得'], [continueButton()])
 }
 
-/** 抢夺得胜后：斩杀或放走（人脉模块未接入，放走只写进叙事） */
-function decide(how: 'kill' | 'spare'): void {
+/** 抢夺得胜后：斩杀或放走；放走的行商记进人脉成仇人（foe 是开打前记下的） */
+function decide(how: 'kill' | 'spare', foe?: FoeSeed): void {
   const t = current()
   const enc = t?.encounter
   if (!t || !enc) return
   store().appendEntry('action', how === 'kill' ? '斩杀' : '放走')
   endTrade(how === 'kill' ? enc.text.lines.kill : enc.text.lines.spare)
+  if (how === 'spare' && foe) store().commitResult(addFoe(store().game, foe, `你夺了${enc.female ? '她' : '他'}的货物，又放${enc.female ? '她' : '他'}离去`))
 }
 
 /** 黑吃黑：玩家掏钱时劫匪动手，不可避免进入战斗 */
@@ -410,11 +496,12 @@ async function banditStrike(id: string, enc: TradeEncounter, goodId: string): Pr
 
 // ---- 离开 ----
 
-/** 绕开（还没做买卖时）或离开：这次游历就此结束 */
+/** 绕开（还没做买卖时）或离开：这场交易结束（熟人买卖之后回到交际流程） */
 export function tradeLeave(how: 'avoid' | 'leave'): void {
   const t = current()
   if (!t || t.busy) return
   const nick = t.encounter?.text.nick ?? '对方'
   store().appendEntry('action', how === 'avoid' ? '绕开' : '离开')
-  endTrade(how === 'avoid' ? `你没有理会${nick}，径直走过。` : `你别过${nick}，继续上路。`)
+  const left = t.encounter?.who === 'friend' ? `你与${nick}各自收好东西。` : `你别过${nick}，继续上路。`
+  endTrade(how === 'avoid' ? `你没有理会${nick}，径直走过。` : left)
 }

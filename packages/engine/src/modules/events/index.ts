@@ -8,6 +8,7 @@ import type { TravelEstimate } from '../map/estimate'
 import { TRAVEL_EVENTS } from '../map/data'
 import type { GeoCell } from '../map/tree'
 import { socialHandler } from '../social/events'
+import { catchUpCompanions } from '../social/people'
 import { combatHandler } from './combat'
 import {
   EVENT_TABLE,
@@ -63,13 +64,15 @@ export interface EncounterEvent extends TravelEventBase {
   incident?: Incident
 }
 
-/** 交际事件：path 是 ['stranger', 四档之一] 或 ['acquaintance']（此时 personId 必有），见 modules/social/events.ts */
+/** 交际事件：path 是 ['stranger', 四档之一] 或 ['acquaintance', 熟人内容]（此时 personId 必有），见 modules/social/events.ts */
 export interface SocialEvent extends TravelEventBase {
   type: 'social'
   /** 预兆文字，事件卡上显示 */
   omen: string
   /** 熟人在人脉里的 id */
   personId?: string
+  /** 绕道要扣的运（只有仇人挑衅有），绕道时调 avoidSocialEvent */
+  avoidLuckCost?: number
 }
 
 /** 其余模块的事件（任务、宗门、交易）：只带路径和预兆文字，内容由前端按路径接入（交易）或占位 */
@@ -176,8 +179,8 @@ export interface EngineEventContext {
   content: ResolvedContent
   /** 游历时传这片乡野的地点（机缘的发生地从里面挑）；赶路时没有，发生地就是主角当前所在的地点 */
   cells?: readonly GeoCell[]
-  /** 内容是开发模式强制的（强制路径命中了第二层第一项） */
-  forced?: boolean
+  /** 开发模式强制命中的前缀（如只强制到熟人是 ['acquaintance']）；没有强制时不存在 */
+  forcedPath?: readonly string[]
 }
 
 /** 引擎侧的处理入口：生成这个模块的事件（可以改随机数状态）。返回的事件交给界面走事件卡 / 执行；event 为 null 表示这次按无事处理 */
@@ -231,13 +234,24 @@ export function buildTravelEvent(
   cells?: readonly GeoCell[],
   forcedPath?: readonly string[],
 ): { game: GameState; event: TravelEvent | null } {
+  // 同行者先推演到今年，免得寿尽的人还在帮忙打架（没有同行者时原样返回，不消耗随机数）
+  game = catchUpCompanions(game)
   const picked = rollContentPath(game, type, forcedPath)
   if (!picked.path) return { game: picked.rng === game.rng ? game : { ...game, rng: picked.rng }, event: null }
   const content = resolveEventContent(type, picked.path)!
   const [avoidable, rng] = content.card ? rollAvoidable(content.avoidable, picked.rng) : [false, picked.rng]
   const g = rng === game.rng ? game : { ...game, rng }
-  const forced = forcedPath?.[0] !== undefined && forcedPath[0] === picked.path[0]
-  const ctx: EngineEventContext = { terrain, context, avoidable, path: picked.path, content, ...(cells ? { cells } : {}), ...(forced ? { forced } : {}) }
+  let hits = 0
+  while (forcedPath && hits < forcedPath.length && forcedPath[hits] === picked.path[hits]) hits++
+  const ctx: EngineEventContext = {
+    terrain,
+    context,
+    avoidable,
+    path: picked.path,
+    content,
+    ...(cells ? { cells } : {}),
+    ...(hits > 0 ? { forcedPath: forcedPath!.slice(0, hits) } : {}),
+  }
   const handler = ENGINE_EVENT_HANDLERS[type]
   if (handler) return handler(g, ctx)
   return { game: g, event: basicEvent(type, ctx) }

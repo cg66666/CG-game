@@ -1,7 +1,7 @@
 import { fightPreview, type Meeting } from '@cg-game/engine'
 import { useGameStore, type SocialUi } from '../game/store'
 import { AiLoading } from '../shell/AiLoading'
-import { socialBetray, socialDecide, socialHelp, socialLeave, socialPick, socialWatch } from './flow'
+import { socialBetray, socialDecide, socialHelp, socialInvite, socialLeave, socialPart, socialPick, socialWatch } from './flow'
 
 const WRAP =
   'shrink-0 border-t border-line bg-paper-2 pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-3 pl-[max(1rem,env(safe-area-inset-left))] md:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
@@ -29,7 +29,8 @@ function Header({ social, meeting }: { social: SocialUi; meeting: Meeting }) {
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-serif-cn text-base tracking-widest text-cinnabar">{p.name}</span>
         <span className="text-xs text-ink-soft">{p.title}</span>
-        {meeting.source === 'offline' && <span className="text-xs text-ink-soft">离线示例</span>}
+        {/* 熟人买卖不用这里的文字（交易面板自己生成），不标 */}
+        {meeting.source === 'offline' && meeting.kind !== 'trade' && <span className="text-xs text-ink-soft">离线示例</span>}
       </div>
       {p.look && <p className="m-0 text-xs leading-relaxed text-ink-soft">{p.look}</p>}
       {social.offlineReason && <p className="m-0 text-xs leading-relaxed break-words text-ink-soft">生成失败：{social.offlineReason}</p>}
@@ -84,26 +85,45 @@ function FightView({ social, meeting }: { social: SocialUi; meeting: Meeting }) 
   )
 }
 
-/** 落井下石得胜后：斩杀或放走 */
+/** 得胜后处置对方：落井下石是斩杀或放走，挑衅、偷袭是斩杀或放过 */
 function FateView({ social, meeting }: { social: SocialUi; meeting: Meeting }) {
   const busy = social.busy !== null
+  const feud = meeting.kind === 'provoke' || meeting.kind === 'ambush'
   return (
     <div className="flex flex-col gap-2">
-      <p className="m-0 font-serif-cn text-sm leading-relaxed text-ink">{meeting.text.lines?.betrayWin}</p>
+      <p className="m-0 font-serif-cn text-sm leading-relaxed text-ink">{feud ? meeting.text.feud?.win : meeting.text.lines?.betrayWin}</p>
       <p className="m-0 text-sm text-ink">要怎么处置？</p>
       <div className="mt-1 flex gap-2">
         <button type="button" className={`${BTN_PRIMARY} flex-1`} disabled={busy} onClick={() => socialDecide('kill')} data-testid="social-kill">
           斩杀
         </button>
         <button type="button" className={`${BTN} flex-1`} disabled={busy} onClick={() => socialDecide('spare')} data-testid="social-spare">
-          放走
+          {feud ? '放过' : '放走'}
         </button>
       </div>
     </div>
   )
 }
 
-/** 交际进行中替换行动区：对方是谁，加上抉择、撞见交战的三个走向或处置对方 */
+/** 熟人相遇收场：邀其同行，或就此别过 */
+function InviteView({ social, meeting }: { social: SocialUi; meeting: Meeting }) {
+  const busy = social.busy !== null
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="m-0 text-sm text-ink">要邀{meeting.person.name}结伴同行吗？</p>
+      <div className="flex gap-2">
+        <button type="button" className={`${BTN_PRIMARY} flex-1`} disabled={busy} onClick={socialInvite} data-testid="social-invite">
+          邀其同行
+        </button>
+        <button type="button" className={`${BTN} flex-1`} disabled={busy} onClick={socialPart} data-testid="social-part">
+          就此别过
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** 交际进行中替换行动区：对方是谁，加上抉择、撞见交战的三个走向、处置对方或邀同行 */
 export function SocialPanel() {
   const social = useGameStore((s) => s.social)
   if (!social) return null
@@ -123,6 +143,8 @@ export function SocialPanel() {
               <FightView social={social} meeting={meeting} />
             ) : view.kind === 'fate' ? (
               <FateView social={social} meeting={meeting} />
+            ) : view.kind === 'invite' ? (
+              <InviteView social={social} meeting={meeting} />
             ) : null}
           </>
         )}

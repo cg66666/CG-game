@@ -73,4 +73,58 @@ export const SOCIAL = {
   deedLimit: 8,
   /** AI 生成相遇文字的超时（毫秒），超时用离线文案【草稿】 */
   generateTimeoutMs: 25_000,
+
+  // ---- 二期：熟人相遇按下面的顺序判定，前面的中了就不看后面的（作者 2026-12-03 定） ----
+  /** 任何熟人正与人交战的概率（作者 2026-12-03 定） */
+  clashChance: 0.1,
+  /** 好感 ≤ 此值为仇人：遇到必为挑衅或偷袭（作者 2026-12-03 定） */
+  foeFavor: -60,
+  /** 仇人是挑衅的概率，其余是偷袭【草稿】 */
+  provokeChance: 0.6,
+  /** 论道：好感门槛与概率（作者 2026-12-03 定） */
+  discussFavor: 80,
+  discussChance: 0.05,
+  /** 论道所得 = 当前小境界所需修为 × 此比例（作者 2026-12-03 定） */
+  discussExpRatio: 0.3,
+  /** 赠与：好感门槛，概率 = 基础 + (好感 − 门槛) × 每点增量，不超过上限（作者 2026-12-03 定） */
+  giftFavor: 40,
+  giftBaseChance: 0.03,
+  giftChancePerFavor: 0.002,
+  giftMaxChance: 0.1,
+  /** 买卖与置换：好感门槛与概率（作者 2026-12-03 定） */
+  tradeFavor: 20,
+  tradeChance: 0.25,
+
+  // ---- 二期：熟人正与人交战（作者 2026-12-03 定） ----
+  /** 好感 ≥ 此值算好友（≤ foeFavor 算仇人，其间算一般） */
+  friendFavor: 20,
+  /** 各走向的好感变化：好友 / 一般 / 仇人；相助没打赢也加【草稿】 */
+  clashFavor: {
+    help: { friend: 10, normal: 15, foe: 40 },
+    watch: { friend: -5, normal: 0, foe: 0 },
+    /** 落井下石：放走或没打赢 */
+    betray: { friend: -60, normal: -30, foe: -10 },
+  },
+  /** 旁观且他输了时当场身亡的概率 */
+  clashDeathChance: 0.3,
+
+  // ---- 二期：仇人（作者 2026-12-03 定） ----
+  /** 挑衅绕道扣运【草稿】 */
+  provokeAvoidLuck: 5,
+  /** 打赢挑衅 / 偷袭后放过他的好感 */
+  favorFeudSpare: 20,
+
+  // ---- 二期：同行（作者 2026-12-03 定） ----
+  /** 好感 ≥ 此值可以邀其同行 */
+  companionFavor: 60,
+  /** 同行人数上限 */
+  companionMax: 2,
+  /** 同行者出的力 = 他的战力 × 此比例 */
+  companionPowerRatio: 0.7,
+  /** 每次游历 / 赶路结束时自行离开的概率 = 基础 × (1 − 好感 / 100)，不低于下限 */
+  companionLeaveBase: 0.2,
+  companionLeaveMin: 0.02,
+
+  /** 被抢后放走（或抢夺时没打赢而脱身）的行商记入人脉时的好感（作者 2026-12-03 定） */
+  favorMerchantFoe: -80,
 }

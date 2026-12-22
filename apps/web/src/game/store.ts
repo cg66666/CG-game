@@ -150,7 +150,7 @@ export interface TradeUi {
   offlineReason?: string
 }
 
-/** 交际面板当前等什么：等文字 / 抉择 / 撞见交战时的三个走向 / 落井下石得胜后处置对方 */
+/** 交际面板当前等什么：等文字 / 抉择 / 撞见交战时的三个走向 / 得胜后处置对方 / 要不要邀其同行 */
 export type SocialView =
   | { kind: 'wait' }
   | {
@@ -160,6 +160,7 @@ export type SocialView =
     }
   | { kind: 'fight' }
   | { kind: 'fate' }
+  | { kind: 'invite' }
 
 /** 正在进行的交际（只在内存里，不存档；刷新页面等于这次相遇作罢） */
 export interface SocialUi {

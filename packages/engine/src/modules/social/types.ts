@@ -1,4 +1,5 @@
 // 交际模块的公共类型（接口约定，见 docs/social.md）。只放类型，不放运行时代码，避免循环依赖。
+import type { ItemData, PendingItem } from '../../game'
 import type { RealmState } from '../realm'
 
 /** 隐藏天资：0 平庸、1 寻常、2 出众、3 绝顶（倍数见 data.ts 的 SOCIAL.talents），对玩家不可见 */
@@ -44,7 +45,12 @@ export interface Person {
   deathKnown?: boolean
   /** 最近的往来，旧 → 新，最多 SOCIAL.deedLimit 条 */
   deeds: PersonDeed[]
+  /** 正与主角同行：从哪一年开始；没有同行不写 */
+  companionSince?: number
 }
+
+/** 由别的模块结下的仇人（如被抢夺后放走的行商）：addFoe 用它生成一个人物，其余字段由代码掷 */
+export type FoeSeed = Pick<Person, 'name' | 'title' | 'personality' | 'look' | 'abilities' | 'female' | 'realm'>
 
 /** 存档里的人脉（GameState.social） */
 export interface SocialState {
@@ -54,7 +60,12 @@ export interface SocialState {
 
 /** 生人相遇的四档（EVENT_TABLE.social 里 stranger 的子内容 id） */
 export type StrangerKind = 'choice' | 'pass' | 'nod' | 'fight'
-export type MeetingKind = StrangerKind | 'reunion'
+/**
+ * 熟人相遇的内容（EVENT_TABLE.social 里 acquaintance 的子内容 id）：
+ * 叙旧 / 论道 / 赠与 / 买卖与置换 / 他正与人交战 / 仇人挑衅 / 仇人偷袭
+ */
+export type AcquaintanceKind = 'reunion' | 'discuss' | 'gift' | 'trade' | 'clash' | 'provoke' | 'ambush'
+export type MeetingKind = StrangerKind | AcquaintanceKind
 
 /** 抉择评级：4 上策、3 中策、2 下策、1 败招（同战斗） */
 export type MeetRating = 1 | 2 | 3 | 4
@@ -67,7 +78,7 @@ export interface MeetChoice {
   reactions: { top: string; mid: string; low: string; bad: string }
 }
 
-/** 生人正与人交战：各走向的叙事，一两句 */
+/** 生人（fight）或熟人（clash）正与人交战：各走向的叙事，一两句 */
 export interface FightLines {
   /** 相助得胜，对方道谢结识 */
   helpWin: string
@@ -85,6 +96,19 @@ export interface FightLines {
   spare: string
 }
 
+/** 仇人挑衅 / 偷袭：打完之后各结局的叙事，一两句（开打前的情形写在 narration 里） */
+export interface FeudLines {
+  /** 你赢了，对方倒地，等你处置 */
+  win: string
+  /** 你落败，对方出了口恶气，扬长而去 */
+  lose: string
+  /** 你脱身离去 */
+  escape: string
+  kill: string
+  /** 放过对方，对方神色复杂地离去 */
+  spare: string
+}
+
 /** 这次相遇的文字：离线文案先填好，AI 写成后整体替换 */
 export interface MeetingText {
   /** 具体小场景（≤16 字）与景物意象（≤10 字），写进环境去重缓存 */
@@ -94,10 +118,14 @@ export interface MeetingText {
   narration: string
   /** kind = 'choice' 才有 */
   choice?: MeetChoice
-  /** kind = 'fight' 才有 */
+  /** kind = 'fight' 或 'clash' 才有 */
   lines?: FightLines
+  /** kind = 'provoke' 或 'ambush' 才有 */
+  feud?: FeudLines
   /** kind = 'reunion' 才有：这些年对方身上的变化，一句话，写进往来 */
   change?: string
+  /** kind = 'gift' 才有：所赠之物的名称、种类、描述 */
+  gift?: ItemData
 }
 
 export interface MeetingFight {
@@ -105,6 +133,8 @@ export interface MeetingFight {
   foeRealm: RealmState
   /** 旁观时他赢没赢 */
   watchWin: boolean
+  /** 旁观且他输了时会不会身亡（只有 clash 会为 true） */
+  watchDeath?: boolean
 }
 
 export interface MeetingReunion {
@@ -123,6 +153,10 @@ export interface Meeting {
   playerRealmId: string
   text: MeetingText
   source: 'ai' | 'offline'
+  /** kind = 'fight' 或 'clash' 才有 */
   fight?: MeetingFight
+  /** 熟人的各种内容都有 */
   reunion?: MeetingReunion
+  /** kind = 'gift' 才有：代码掷好的物品骨架 */
+  gift?: PendingItem
 }

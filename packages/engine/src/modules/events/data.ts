@@ -74,6 +74,12 @@ const placeholder = (name: string) => `（${name}模块尚未接入，此事暂�
 export const hasLuck = (game: Pick<GameState, 'status'> & Partial<Pick<GameState, 'luck'>>): boolean =>
   game.status !== 'dead' && (game.luck ?? LUCK.neutral) > 0
 
+/** 人脉里有没有符合好感条件、活着且不在同行的人（熟人内容的可用条件） */
+const knows =
+  (favorOk: (favor: number) => boolean) =>
+  (game: GameState): boolean =>
+    game.social.people.some((p) => !p.death && p.companionSince === undefined && favorOk(p.favor))
+
 /** 两层概率表【草稿，作者可改】。可变对象：单测里会临时加一项假内容，用完还原 */
 export const EVENT_TABLE: Record<EventType, EventModuleDef> = {
   // 战斗：用户 2026-12-04 定，概率从 0.263 降到 0.05（降下来的 0.213 给了任务）
@@ -147,6 +153,7 @@ export const EVENT_TABLE: Record<EventType, EventModuleDef> = {
     placeholder: placeholder('交际'),
     // 生人分四档（概率见 social/data.ts 的 SOCIAL.strangerWeights）；熟人权重 0：不参与抽取，是否遇到熟人由引擎入口
     // （social/events.ts）按好感和绑定地域掷，开发模式可以强制。都标 secret：事件卡标题只写「【交际】」。
+    // 熟人下面的七项只用于开发模式强制：实际遇到哪一项也由引擎入口按好感和顺序掷（权重不起作用）。
     contents: [
       {
         id: 'stranger',
@@ -160,7 +167,22 @@ export const EVENT_TABLE: Record<EventType, EventModuleDef> = {
           { id: 'fight', name: '正与人交战', weight: SOCIAL.strangerWeights.fight, secret: true, omen: '前方传来金铁交击之声，似有人正在斗法。' },
         ],
       },
-      { id: 'acquaintance', name: '熟人', weight: 0, secret: true, available: (game) => game.social.people.some((p) => !p.death) },
+      {
+        id: 'acquaintance',
+        name: '熟人',
+        weight: 0,
+        secret: true,
+        available: knows(() => true),
+        contents: [
+          { id: 'reunion', name: '叙旧', weight: 1, secret: true, available: knows((favor) => favor > SOCIAL.foeFavor) },
+          { id: 'discuss', name: '论道', weight: 1, secret: true, available: knows((favor) => favor >= SOCIAL.discussFavor) },
+          { id: 'gift', name: '赠与', weight: 1, secret: true, available: knows((favor) => favor >= SOCIAL.giftFavor) },
+          { id: 'trade', name: '买卖与置换', weight: 1, secret: true, available: knows((favor) => favor >= SOCIAL.tradeFavor) },
+          { id: 'clash', name: '正与人交战', weight: 1, secret: true, available: knows(() => true) },
+          { id: 'provoke', name: '仇人挑衅', weight: 1, secret: true, available: knows((favor) => favor <= SOCIAL.foeFavor) },
+          { id: 'ambush', name: '仇人偷袭', weight: 1, secret: true, avoidable: 'never', available: knows((favor) => favor <= SOCIAL.foeFavor) },
+        ],
+      },
     ],
   },
 }

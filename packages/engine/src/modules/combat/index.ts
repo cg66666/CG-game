@@ -37,6 +37,7 @@ import {
 } from '../../game'
 import { nextRandom } from '../../random'
 import { REALMS, getRealm, requiredCultivation, stageCount, type RealmState } from '../realm'
+import { companionAllies } from '../social/companions'
 
 export * from './data'
 export * from './schemas'
@@ -75,8 +76,8 @@ export interface BattlePlan {
   lootCompatibility?: number
   /** 敌人是否带战利品（= lootGrade 有值） */
   hasLoot: boolean
-  /** 并肩作战的人（交际的「相助」）：战力和主角相加，境界压制按两人里对敌更有利的一方算 */
-  ally?: BattleAlly
+  /** 并肩作战的人（交际的同行者和「相助」）：战力和主角相加，境界压制按己方对敌最有利的一人算 */
+  allies?: BattleAlly[]
 }
 
 export interface BattleAlly {
@@ -180,11 +181,15 @@ export function stageOffset(player: RealmState, enemy: RealmState): number {
   return n
 }
 
-/** 这一战我方的战力和大境界差（有并肩的人时：战力相加，境界差取两人里对敌更有利的一方） */
-function ourSide(game: GameState, enemyRealm: RealmState, ally: BattleAlly | undefined): { power: number; gap: number } {
-  const power = playerPower(game)
-  const gap = realmGap(game.realm, enemyRealm)
-  return ally ? { power: power + ally.power, gap: Math.max(gap, realmGap(ally.realm, enemyRealm)) } : { power, gap }
+/** 这一战我方的战力和大境界差（有并肩的人时：战力相加，境界差取己方对敌最有利的一人） */
+function ourSide(game: GameState, enemyRealm: RealmState, allies: readonly BattleAlly[] = []): { power: number; gap: number } {
+  let power = playerPower(game)
+  let gap = realmGap(game.realm, enemyRealm)
+  for (const ally of allies) {
+    power += ally.power
+    gap = Math.max(gap, realmGap(ally.realm, enemyRealm))
+  }
+  return { power, gap }
 }
 
 /**
@@ -243,7 +248,8 @@ function pickOne<T>(list: readonly T[], rng: number): [T, number] {
  * 已知对手（如交易里抢夺的行商）：options.offset 指定敌人比主角高几个小境界（不掷强弱，随机数照样消耗一个），
  * options.noLoot 为 true 时不带战利品（对手的所得由调用方另行结算）。
  * options.enemyRealm 直接指定对手境界（offset 由它反算，优先于 options.offset）；enemyPowerFactor 给对手战力打折；
- * kind 指定对手的类别；ally 是并肩作战的人。新选项都不传时行为和随机数消耗与原来完全一样。
+ * kind 指定对手的类别；ally 是并肩作战的人，同行者（companionAllies）自动并入、排在它前面。
+ * 新选项都不传、也没有同行者时行为和随机数消耗与原来完全一样。
  */
 export function planBattle(
   game: GameState,
@@ -308,7 +314,8 @@ export function planBattle(
   }
 
   // 战力对比胜率 p ≥ 1：战力碾压，结果必胜；抉择照常安排（用户 2026-12-04 定：每场战斗都要有抉择），抉择只影响叙事和复盘，不影响胜负
-  const side = ourSide(game, enemyRealm, options.ally)
+  const allies = [...companionAllies(game), ...(options.ally ? [options.ally] : [])]
+  const side = ourSide(game, enemyRealm, allies)
   const autoWin = winChanceByPower(side.power / power, side.gap) >= 1
 
   const plan: BattlePlan = {
@@ -322,7 +329,7 @@ export function planBattle(
     choices,
     hasLoot: lootGrade !== undefined,
   }
-  if (options.ally) plan.ally = options.ally
+  if (allies.length > 0) plan.allies = allies
   if (autoWin) plan.autoWin = true
   if (lootGrade !== undefined) plan.lootGrade = lootGrade
   if (lootStage !== undefined) plan.lootStage = lootStage
@@ -359,7 +366,7 @@ function ratingBonusOf(rating: number): number {
 
 /** 我方战力（主角，加上并肩的人）/ 敌人战力 */
 export function powerRatio(game: GameState, plan: BattlePlan): number {
-  return ourSide(game, plan.enemyRealm, plan.ally).power / plan.enemyPower
+  return ourSide(game, plan.enemyRealm, plan.allies).power / plan.enemyPower
 }
 
 /** 实力对比的一句话（提示词的 power 变量）；敌人境界高于主角、主角又有属性实物加成时补一句「（你有宝物加持）」 */
@@ -367,7 +374,7 @@ export function battlePowerText(game: GameState, plan: BattlePlan): string {
   // 「宝物加持」：属性实物或属性型功法带来的战力（机缘不算宝物）
   const boosted = plan.offset >= 1 && playerAttributes(game).entries[0]!.sources.some((s) => s.kind === 'item' || s.kind === 'technique')
   const text = powerComparisonText(powerRatio(game, plan), boosted)
-  return plan.ally ? `${text}（${plan.ally.name}与你并肩迎敌）` : text
+  return plan.allies?.length ? `${text}（${plan.allies.map((a) => a.name).join('、')}与你并肩迎敌）` : text
 }
 
 /** 触发的战斗实物（combatWin）给这一战所有胜负掷骰增加的胜率 */
@@ -417,7 +424,7 @@ export function resolveBattle(
 ): { outcome: BattleOutcome; game: GameState } {
   if (answers.length !== plan.choices.length) throw new Error('抉择答案数量与安排的抉择数不一致')
   const bonus = combatWinBonus(triggered)
-  const { power: mine, gap } = ourSide(game, plan.enemyRealm, plan.ally)
+  const { power: mine, gap } = ourSide(game, plan.enemyRealm, plan.allies)
   // 战力对比胜率 ≥ 1：直接胜利，不掷胜负随机数
   if (plan.autoWin || winChanceByPower(mine / plan.enemyPower, gap) >= 1) return { outcome: 'win', game }
 
