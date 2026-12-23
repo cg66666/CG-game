@@ -56,8 +56,12 @@ import { goodsKindOf, itemValue, rollPriceRoll, valueFromRoll, type PriceRoll } 
 import { canPay, currencyOf, formatPrice, pay, receive, sig3Big, takeShare, walletTotal, wealthLiang } from './money'
 import { ACQUAINTANCE_TRADE, acquaintanceBuyPrice, acquaintanceSellPrice, type AcquaintancePayMode } from './acquaintance'
 import { friendHaggleChoice } from './friend'
+import { fillShopText, marketCounterOf, marketKeeperOf } from './market'
 
 export * from './friend'
+export * from './market'
+export * from './auction'
+export * from './ransom'
 export * from './data'
 export * from './bands'
 export * from './money'
@@ -90,7 +94,7 @@ const realmIndex = (realmId: string): number => Math.max(0, (getRealm(realmId)?.
 const LAST = REALMS.length - 1
 
 /** 下一个境界（含过渡境界），到顶不动 */
-function nextRealmId(realmId: string): string {
+export function nextRealmId(realmId: string): string {
   return REALMS[Math.min(realmIndex(realmId) + 1, LAST)]!.id
 }
 
@@ -143,8 +147,24 @@ export interface FriendDeal {
   swapTries: Record<string, number>
 }
 
+/** 市集铺子（who = 'market' 才有） */
+export interface MarketShop {
+  /** 市集名，如「柳家湾集市」 */
+  place: string
+  /** 铺名，如「济世堂」 */
+  name: string
+  /** 铺子类别，如「药铺」 */
+  kind: string
+  /** 一句铺面描述 */
+  desc: string
+  /** 铺子正缺的东西（离线讨价脚本里用） */
+  need?: string
+}
+
 export interface TradeEncounter {
   who: TradeWho
+  /** 只有市集铺子（who = 'market'）才有；text.nick 是掌柜的称呼 */
+  shop?: MarketShop
   /** 只有熟人买卖（who = 'friend'）才有 */
   friend?: FriendDeal
   /** 遭遇时主角的大境界（行商身家、格调按它算）；熟人买卖写对方当前的大境界 */
@@ -396,7 +416,9 @@ export function encounterBand(enc: TradeEncounter): TradeBand {
 /** 能讨价 / 不能讨价时卖家的一句话（离线词池，按性格挑一句） */
 export function haggleNotice(enc: TradeEncounter): string {
   const lines = enc.haggle ? HAGGLE_ALLOWED_LINES : HAGGLE_DENIED_LINES
-  return fillTradeText(lines[enc.personality % lines.length]!, { band: encounterBand(enc), nick: enc.text.nick, female: enc.female })
+  const line = lines[enc.personality % lines.length]!
+  if (enc.who === 'market') return fillShopText(enc, line)
+  return fillTradeText(line, { band: encounterBand(enc), nick: enc.text.nick, female: enc.female })
 }
 
 /** 还在货单上的货（讨价败招不卖了的去掉） */
@@ -590,7 +612,8 @@ export interface HaggleChoice {
 export function offlineHaggleChoice(enc: TradeEncounter, side: TradeSide, itemName: string): HaggleChoice {
   if (enc.who === 'friend') return friendHaggleChoice(enc, side, itemName)
   const s =HAGGLE_SCRIPTS[enc.personality % HAGGLE_SCRIPTS.length]!
-  const fill = (t: string) => fillTradeText(t, { band: encounterBand(enc), nick: enc.text.nick, female: enc.female, item: itemName })
+  const fill = (t: string) =>
+    enc.who === 'market' ? fillShopText(enc, t, itemName) : fillTradeText(t, { band: encounterBand(enc), nick: enc.text.nick, female: enc.female, item: itemName })
   const buy = side === 'buy'
   const reactions = buy ? s.buyReactions : s.sellReactions
   return {
@@ -924,6 +947,10 @@ export function haggleChoiceSchemaFor(enc: TradeEncounter) {
 export function hagglePromptVars(game: GameState, enc: TradeEncounter, side: TradeSide, item: { name: string; pending: PendingItem }): Record<string, string> {
   const band = encounterBand(enc)
   const meta = goodsMeta(item.pending)
+  // 市集铺子：场景在铺子里，卖家是坐店的掌柜
+  const shop = enc.who === 'market' ? enc.shop : undefined
+  const keeper = shop ? marketKeeperOf(enc) : ''
+  const who = `${enc.text.nick}${enc.text.look ? `。${enc.text.look.replace(/[。.]+$/, '')}` : ''}`
   return {
     playerRealm: formatRealm(game.realm),
     bandTone: band.tone,
@@ -931,13 +958,18 @@ export function hagglePromptVars(game: GameState, enc: TradeEncounter, side: Tra
     guestRule: enc.friend ? '两人是旧识，对方称呼主角用「你」或熟人之间的叫法，不用「客官」「贵客」这类招呼买主的称呼' : `对方称呼主角时用「${band.words.guest}」或同档次的敬称`,
     addressRule: enc.friend
       ? '主角称呼对方用名字或熟人之间的叫法，绝不用掌柜、老板、客官；也不要写柜台、铺面'
-      : `主角称呼对方时用掌柜、老丈、大娘、道友、前辈这类与格调相称的称呼，绝不用「${band.words.guest}」——那是对方称呼主角用的`,
-    merchant: `${enc.text.nick}${enc.text.look ? `。${enc.text.look.replace(/[。.]+$/, '')}` : ''}`,
+      : shop
+        ? `两人在铺子里隔着${marketCounterOf(enc)}说话，主角称呼对方时可以叫${keeper}，或与格调相称的称呼，绝不用「${band.words.guest}」——那是对方称呼主角用的`
+        : `主角称呼对方时用掌柜、老丈、大娘、道友、前辈这类与格调相称的称呼，绝不用「${band.words.guest}」——那是对方称呼主角用的`,
+    merchant: shop ? `${shop.place}里${shop.kind}「${shop.name}」的${keeper}，${who}` : who,
     merchantOpen: enc.text.open,
     gender: enc.female ? '女' : '男',
     pronoun: pronounOf(enc.female),
-    side:
-      side === 'sell'
+    side: shop
+      ? side === 'sell'
+        ? `主角在铺子里，想把这件东西卖给这间铺子，想让${keeper}多给些`
+        : `主角在铺子里，想买下这件货，想让${keeper}降价`
+      : side === 'sell'
         ? '主角想把这件东西卖给对方，想让对方多给些'
         : enc.friend?.payMode === 'itemOnly'
           ? '主角想拿自己的东西换对方这件，对方不收钱，主角想让对方少要些'
@@ -966,11 +998,14 @@ export function itemMetaText(p: PendingItem): string {
 export const tradeModule = defineModule<undefined>({
   id: 'trade',
   name: '交易',
-  description: '游历中路遇行商：买卖、讨价、抢夺；熟人买卖与置换；货币与钱包、物品估值（市集和拍卖会待做）',
+  description: '游历中路遇行商：买卖、讨价、抢夺；熟人买卖与置换；地图市集、拍卖会与截杀、败敌赎命；货币与钱包、物品估值',
   deps: ['realm', 'combat', 'map'],
   prompts: {
     encounter: 'encounter.md',
     haggle: 'haggle.md',
     friend: 'friend.md',
+    market: 'market.md',
+    auction: 'auction.md',
+    ransom: 'ransom.md',
   },
 })

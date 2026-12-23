@@ -14,6 +14,7 @@ import { rollPassives, trainTechniques, type Technique, type Triggered } from '.
 import { emptyRecent, upgradeRecent, type RecentState } from './recent'
 import { LUCK } from '../modules/realm/attributes'
 import { initialWallet, isWallet, type Wallet } from '../modules/trade/money'
+import { validMarket, type MarketVisit } from '../modules/trade/market-state'
 import { hashPriceRoll } from '../modules/trade/value'
 import { emptySocial, upgradeSocial } from '../modules/social/state'
 import type { SocialState } from '../modules/social/types'
@@ -74,6 +75,8 @@ export interface GameState {
   recent: RecentState
   /** 人脉（交际模块，见 modules/social）；旧存档没有，迁移时补成空的 */
   social: SocialState
+  /** 最近一次逛的市集（同一年里货不变，见 modules/trade/market.ts）；没逛过没有，旧存档不用补 */
+  market?: MarketVisit
   status: 'alive' | 'dead'
   deathReason?: string
 }
@@ -179,6 +182,10 @@ export function upgradeSavedGame(
   const map = validMap(game.map, game.seed)
   if (map) upgraded.map = map
   else delete upgraded.map
+  // 市集：结构不对的丢掉，下次进市集重新生成
+  const market = validMarket(game.market)
+  if (market) upgraded.market = market
+  else delete upgraded.market
   return upgraded
 }
 

@@ -1,3 +1,4 @@
+import { isMarketHere } from '@cg-game/engine'
 import { useEffect, useState } from 'react'
 import { CombatPanel } from '../combat/CombatPanel'
 import { useGameStore } from '../game/store'
@@ -8,11 +9,12 @@ import { localRegionId, useMapSync, wanderIn } from '../map/flow'
 import { panels } from '../panels'
 import { DeathOverlay } from '../panels/RealmPanel'
 import { SocialPanel } from '../social/SocialPanel'
+import { visitMarket } from '../trade/flow'
 import { TradePanel } from '../trade/TradePanel'
 import { ActionBar } from './ActionBar'
 import { foregroundCall } from './aiActivity'
 import { AiLoading } from './AiLoading'
-import { demoActions, WANDER_LOCAL } from './demo'
+import { demoActions, VISIT_MARKET, WANDER_LOCAL } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
 import { EmptySlot, PanelSlot, PanelView } from './PanelSlot'
@@ -38,8 +40,12 @@ export function GameShell() {
   useMapSync()
   // 游历或赶路时的前台 AI 生成（机缘等）：行动按钮照旧置灰，行动区上方显示加载提示
   const aiCall = foregroundCall(useAiActivity())
-  // 「游历本地」选项走游历流程，其余文字仍是占位
+  // 主角站在市集时，行动区多一个「逛市集」
+  const inMarket = useGameStore((s) => isMarketHere(s.game))
+  const actions = inMarket ? demoActions.flatMap((a) => (a === WANDER_LOCAL ? [a, VISIT_MARKET] : [a])) : demoActions
+  // 「游历本地」「逛市集」走各自的流程，其余文字仍是占位
   const send = (text: string) => {
+    if (text === VISIT_MARKET && inMarket) return void visitMarket()
     if (text !== WANDER_LOCAL) return sendAction(text)
     const id = localRegionId(useGameStore.getState().game)
     if (id) void wanderIn(id)
@@ -88,7 +94,7 @@ export function GameShell() {
                     </div>
                   </div>
                 )}
-                <ActionBar actions={demoActions} onSubmit={send} />
+                <ActionBar actions={actions} onSubmit={send} />
               </>
             )}
           </main>

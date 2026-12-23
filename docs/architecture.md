@@ -101,6 +101,7 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
   - `gainExternalExperience(game, amount, source)`：外部经验，战斗、奇遇接入前由境界面板的调试区使用；道境里步数变了就重置 `daoStepStartYear`。
   - 死亡后调用任何动作都抛错。
 - **前端状态** `apps/web/src/game/store.ts`（Zustand + `persist`）：保存 `game` 和叙事条目 `entries`（最多 500 条），动作 `meditate`、`breakthrough`、`gainExp`、`sendAction`、`newGame` 调引擎函数并把事件追加成 `system` 条目。
+- **市集存档**：`GameState.market` 只留最近一次逛的市集（买走的、讨过价的都记着），是可选字段，没逛过没有，旧存档不用迁移（`upgradeSavedGame` 校验后原样保留）。
 - **存档**：自动存 localStorage，键 `cg-game:save`，带 `version`（目前 1）；localStorage 不可用或存档结构不对时退化为不存档、直接开新游戏，不报错。新游戏种子 = 时间戳 + 随机数，只在开局生成一次。顶栏菜单的「新游戏」先确认再开；「存档」仅显示「已自动保存」，不可点。
 - **界面**：顶栏状态栏位显示境界状态、年龄 / 寿元、纪年（手机只显示境界状态）；`RealmPanel`（`panels/index.ts` 注册为左侧面板位，手机在底部「境界」标签）有修为条与临破线、打坐、突破、调试经验；坐化遮罩 `DeathOverlay` 挂在 `GameShell` 上，盖住整个界面，只能「重新开始」。
 
@@ -244,7 +245,8 @@ LLM 客户端在 `packages/llm`，接口契约见 [packages/llm/README.md](../pa
 - **战斗接入**：`planBattle(game, { offset, noLoot })` 指定对手的小境界偏移（弱一境 −1 / 同境界 0 / 强一境 +1）、不带战利品；前端 `startBattle({ plan, opponent })` 传入已知对手就不再生成敌人，返回结果（胜 / 逃 / 败，已按战斗规则结算）交给交易流程再结算钱财。两个选项都不传时战斗行为不变。
 - **前端**：`events/trade.ts` → `trade/flow.ts`（流程、AI 调用、开发模式的 `activeDev()?.tradeWho / tradeHaggle` 强制项）→ `trade/TradePanel.tsx`（挂在行动区，替换操作栏）。交易期间置 `wanderBusy` 挡住游历和前往；交易不耗时，离开后这次游历结束。行囊面板顶部显示钱包。
 - **熟人买卖**（`trade/acquaintance.ts`，数值草稿，用户 2026-12-10 定规则；纯函数，由交际的熟人相遇进入时调用）：好感 20 起能交易，`favorFactor` 把 20–100 折成 0–1，各系数按它线性插值。结算方式由 `rollAcquaintancePayMode` 随机：「只能物」概率 = 0.2 + 0.08 × 对方比主角高的大境界数，夹在 0.1–0.45，所以「钱或物」始终是大头。买价 = 估值 × 1.0→0.8，卖价 = 估值 × 0.6→0.9，保留 3 位有效数字。置换用 `judgeSwap` 比较隐藏估值：对方给你每件物品的估价带 ±15% 误差，要价 = 对方物品估值 × 1.15→0.85；比值 ≥ 1 成交，[0.85, 1) 按比例概率成交（神态犹豫），低于 0.85 拒绝；随机数消耗固定为件数 + 1。
-- **第二期待做**：地图市集、拍卖会、截杀、败敌赎命；（抢夺后放走的行商记入人脉、熟人买卖与置换已随交际实现，见 `docs/social.md`）。
+- **第二期已实现**：地图市集、拍卖会、截杀、败敌赎命，规则和接口见 `docs/trade.md`。（抢夺后放走的行商记入人脉、熟人买卖与置换已随交际实现，见 `docs/social.md`。）
+- **开发模式强制项（二期）**：开发面板「市集与拍卖」一节（`devmode/MarketSection.tsx`）有三个开关 `auctionAlways`（逛市集必有拍卖会）、`waylayAlways`（拍得东西必遭截杀）、`ransomAlways`（得胜必有赎命），以及「就地逛市集」按钮（调 `visitMarket({ anywhere: true })`，不能游历时置灰）。
 
 ## 15. 去重缓存与按境界关联地域（用户 2026-12-08 定）
 

@@ -66,6 +66,19 @@ describe('模块链图数据', () => {
     for (const n of NODES) expect(visit(n.id), `环经过 ${n.id}`).toBe(true)
   })
 
+  it('交易二期：四项契机都已实现，连线按 游历 → 市集 → 拍卖会 → 截杀 → 战斗 → 赎命 串起来', () => {
+    for (const id of ['trade2', 'market', 'auction', 'ambush', 'ransom']) expect(NODE_BY_ID.get(id)?.status, id).toBe('done')
+    const has = (source: string, target: string) => LINKS.some((l) => l.source === source && l.target === target)
+    expect(has('trade1', 'trade2')).toBe(true)
+    expect(has('trade2', 'market')).toBe(true)
+    expect(has('travel', 'market')).toBe(true)
+    expect(has('market', 'auction')).toBe(true)
+    expect(has('auction', 'ambush')).toBe(true)
+    expect(has('ambush', 'combat')).toBe(true)
+    expect(has('combat', 'ransom')).toBe(true)
+    expect(LINKS.some((l) => l.kind === 'planned')).toBe(false)
+  })
+
   it('百分数保留两位小数', () => {
     expect(formatPercent(0.144)).toBe('14.40%')
     expect(formatPercent(0.05)).toBe('5.00%')

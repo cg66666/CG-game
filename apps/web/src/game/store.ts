@@ -10,6 +10,7 @@ import {
   upgradeSavedGame,
   useItem as engineUseItem,
   type ActionResult,
+  type Auction,
   type DetailFailures,
   type GameEvent,
   type GameState,
@@ -137,12 +138,18 @@ export type TradeView =
       source: 'ai' | 'offline'
     }
   | { kind: 'dialog'; title: string; lines: string[]; buttons: TradeButton[] }
+  /** 拍卖开场前：consign 是挑来寄拍的行囊物品 id，不寄拍为 null */
+  | { kind: 'auctionLobby'; consign: string | null }
+  /** 正在拍卖（状态在 TradeUi.auction） */
+  | { kind: 'auction' }
 
 /** 正在进行的交易（只在内存里，不存档；刷新页面等于这次交易作罢，钱包和行囊的变动已经写进存档） */
 export interface TradeUi {
   id: string
-  /** 生成遭遇文字期间为 null */
+  /** 生成遭遇文字期间为 null；败敌赎命没有遭遇，一直为 null */
   encounter: TradeEncounter | null
+  /** 拍卖会开场后才有，散场（含截杀）前一直在 */
+  auction?: Auction
   view: TradeView
   /** 正在处理时的提示（如「正在生成……」），按钮置灰；空闲为 null */
   busy: string | null

@@ -3,6 +3,7 @@
 import { EventSection } from './EventSection'
 import { ExpSection } from './ExpSection'
 import { InventorySection } from './InventorySection'
+import { MarketSection } from './MarketSection'
 import { PeopleSection } from './PeopleSection'
 import { RealmSection } from './RealmSection'
 import { SaveSection } from './SaveSection'
@@ -21,6 +22,7 @@ export function DevPanel() {
       <InventorySection />
       <PeopleSection />
       <EventSection />
+      <MarketSection />
       <ExpSection />
     </div>
   )

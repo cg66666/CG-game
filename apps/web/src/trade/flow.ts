@@ -8,6 +8,7 @@ import {
   ambushOnBuy,
   applyEncounterText,
   applyFriendText,
+  applyMarketText,
   attitudeText,
   buyGood,
   canRob,
@@ -19,12 +20,17 @@ import {
   encounterOpponent,
   encounterPromptVars,
   encounterTextSchemaFor,
+  enterMarket,
   friendPromptVars,
   friendTextSchemaFor,
   haggleBlockReason,
   haggleChoiceSchemaFor,
   hagglePromptVars,
+  isMarketHere,
   locationTerrainText,
+  marketNeedsText,
+  marketPromptVars,
+  marketTextSchemaFor,
   merchantFoe,
   offlineHaggleChoice,
   rememberEncounter,
@@ -33,6 +39,7 @@ import {
   planBattle,
   renderPrompt,
   resolveHaggle,
+  saveMarketEncounter,
   sellItem,
   settleBanditWin,
   settleRobWin,
@@ -45,6 +52,7 @@ import {
   type HaggleChoice,
   type PendingItem,
   type TradeEncounter,
+  type TradeOpponent,
   type TradeSide,
   type TradeWho,
 } from '@cg-game/engine'
@@ -53,16 +61,18 @@ import { startBattle } from '../combat/flow'
 import { activeDev } from '../devmode/settings'
 import { useGameStore, type TradeButton, type TradeUi, type TradeView } from '../game/store'
 import { checkReady, getLlmClient } from '../llm'
+// 循环导入（map/flow → events → 本文件）：canTravelNow 只在函数体里用
+import { canTravelNow } from '../map/flow'
 import { promptFiles } from '../prompts/files'
 
 const store = () => useGameStore.getState()
-const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
+export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 let seq = 0
 /** 最近一场做成过买卖（买、卖、换任一）的交易 id */
 let dealtId: string | null = null
 
-type TradePromptName = 'encounter.md' | 'haggle.md' | 'friend.md'
+type TradePromptName = 'encounter.md' | 'haggle.md' | 'friend.md' | 'market.md' | 'auction.md' | 'ransom.md'
 
 // ---- 提示词与 AI 调用 ----
 
@@ -86,7 +96,7 @@ function render(p: LoadedPrompt, vars: Record<string, string>): ChatMessage[] {
 }
 
 /** 调 AI 生成结构化输出，超过 TRADE.generateTimeoutMs（约 25 秒）就放弃 */
-async function generate<T>(name: TradePromptName, label: string, vars: Record<string, string>, schema: Parameters<ReturnType<typeof getLlmClient>['generateObject']>[0]['schema']): Promise<T> {
+export async function generate<T>(name: TradePromptName, label: string, vars: Record<string, string>, schema: Parameters<ReturnType<typeof getLlmClient>['generateObject']>[0]['schema']): Promise<T> {
   const p = loadTradePrompt(name)
   const notReady = checkReady(p.tier)
   if (notReady) throw new Error(notReady)
@@ -142,7 +152,7 @@ async function writeHaggle(game: GameState, enc: TradeEncounter, side: TradeSide
 // ---- 界面状态 ----
 
 const current = (): TradeUi | null => store().trade
-const isCurrent = (id: string) => store().trade?.id === id
+export const isCurrent = (id: string) => store().trade?.id === id
 
 function patch(p: Partial<Omit<TradeUi, 'id'>>): void {
   const t = current()
@@ -153,12 +163,14 @@ function setView(view: TradeView): void {
   patch({ view, busy: null })
 }
 
+/** 换掉当前的遭遇；市集铺子同时写回存档（要在 commitResult / setGame 之后调，基于最新的 game 写） */
 function setEncounter(encounter: TradeEncounter): void {
   patch({ encounter })
+  if (encounter.who === 'market') store().setGame(saveMarketEncounter(store().game, encounter))
 }
 
 /** 等这场交易结束（离开、开新游戏都会清掉 trade） */
-function waitTradeEnd(id: string): Promise<void> {
+export function waitTradeEnd(id: string): Promise<void> {
   return new Promise((resolve) => {
     if (!isCurrent(id)) return resolve()
     const unsub = useGameStore.subscribe((s) => {
@@ -171,17 +183,17 @@ function waitTradeEnd(id: string): Promise<void> {
 }
 
 /** 结束这场交易：可以再写一句叙事 */
-function endTrade(narration?: string): void {
+export function endTrade(narration?: string): void {
   if (narration) store().appendEntry('narration', narration)
   store().setTrade(null)
 }
 
 /** 对话框：显示几句话和按钮（结局、斩杀或放走） */
-function showDialog(title: string, lines: string[], buttons: TradeButton[]): void {
+export function showDialog(title: string, lines: string[], buttons: TradeButton[]): void {
   setView({ kind: 'dialog', title, lines, buttons })
 }
 
-const continueButton = (narration?: string): TradeButton => ({ label: '继续赶路', primary: true, onClick: () => endTrade(narration) })
+export const continueButton = (narration?: string): TradeButton => ({ label: '继续赶路', primary: true, onClick: () => endTrade(narration) })
 
 // ---- 入口 ----
 
@@ -236,6 +248,57 @@ export async function runFriendTrade(personId: string): Promise<{ traded: boolea
   }
   await ended
   return { traded: dealtId === id }
+}
+
+/** 对方说的话写进叙事：AI 常常不带引号，补上「谁道」和引号；自带引号的照原样 */
+export const spoken = (who: string, text: string): string => (/[「“"]/.test(text) ? (/^[「“"]/.test(text) ? `${who}道：${text}` : text) : `${who}道：「${text}」`)
+
+/** 逛市集（地图面板、行动区、开发面板调用），离开后才返回。anywhere（开发模式）：不在市集也能逛 */
+export async function visitMarket(options: { anywhere?: boolean } = {}): Promise<void> {
+  const st = store()
+  if (!canTravelNow(st)) return
+  const dev = activeDev()
+  let entered: ReturnType<typeof enterMarket>
+  try {
+    if (!options.anywhere && !isMarketHere(st.game)) return
+    entered = enterMarket(st.game, { anywhere: options.anywhere, auction: dev?.auctionAlways, haggle: dev?.tradeHaggle ? dev.tradeHaggle === 'yes' : null })
+  } catch (e) {
+    st.appendEntry('system', errorMessage(e))
+    return
+  }
+  const { game, visit } = entered
+  // 进场前存档里就是同一场（地点、年份、境界都没变）：算又来一次
+  const before = st.game.market
+  const again = before !== undefined && before.cellId === visit.cellId && before.year === visit.year && before.realmId === visit.realmId
+  // 先落盘，刷新页面后再进还是这一场
+  st.setGame(game)
+  const needsText = marketNeedsText(visit)
+  const id = `trade-${Date.now().toString(36)}-${++seq}`
+  st.setTrade({ id, encounter: needsText ? null : visit.encounter, view: { kind: 'shop' }, busy: needsText ? '正在走进市集……' : null })
+  const ended = waitTradeEnd(id)
+
+  let enc = visit.encounter
+  if (needsText) {
+    let reason: string | undefined
+    try {
+      const avoid = { characters: game.recent?.characters, items: game.recent?.items }
+      const v = await generate<Parameters<typeof applyMarketText>[1]>('market.md', 'trade:market', marketPromptVars(game, enc), marketTextSchemaFor(enc, avoid))
+      enc = applyMarketText(enc, v)
+    } catch (e) {
+      reason = errorMessage(e)
+    }
+    if (!isCurrent(id)) return
+    store().setGame(rememberEncounter(saveMarketEncounter(store().game, enc), enc))
+    store().patchTrade(id, { encounter: enc, busy: null, ...(reason ? { offlineReason: reason } : {}) })
+  }
+  const shop = enc.shop
+  if (shop) {
+    store().appendEntry(
+      'narration',
+      again ? `你又走进${shop.place}的${shop.name}。` : `你走进${shop.place}，进了${shop.name}。${shop.desc}\n${spoken(enc.text.nick, enc.text.open)}`,
+    )
+  }
+  await ended
 }
 
 // ---- 买卖 ----
@@ -366,7 +429,8 @@ export function tradePickHaggle(index: number): void {
   try {
     const r = resolveHaggle(store().game, enc, view.side, view.targetId, option.rating)
     store().setGame(r.game)
-    store().patchTrade(t.id, { encounter: r.encounter, view: { kind: 'shop' }, busy: null })
+    setEncounter(r.encounter)
+    setView({ kind: 'shop' })
     store().appendEntry('action', `讨价：${option.text}`)
     store().appendEntry('narration', choice.reactions[r.reaction])
     const sideName = view.side === 'sell' ? '卖出' : enc.friend?.payMode === 'itemOnly' ? '置换' : '买入'
@@ -386,9 +450,11 @@ export function tradeCancelHaggle(): void {
 
 // ---- 抢夺与黑吃黑 ----
 
-/** 和行商打一场：用已知对手开战，返回结果；没打起来返回 null */
-async function fight(id: string, enc: TradeEncounter, exposed: boolean): Promise<BattleOutcome | null> {
-  const opp = encounterOpponent(enc, exposed)
+/** 和行商打一场：没打起来返回 null */
+const fight = (id: string, enc: TradeEncounter, exposed: boolean): Promise<BattleOutcome | null> => fightOpponent(id, encounterOpponent(enc, exposed))
+
+/** 交易里和已知对手打一场（不带战利品），返回结果；没打起来返回 null */
+export async function fightOpponent(id: string, opp: TradeOpponent): Promise<BattleOutcome | null> {
   let planned: ReturnType<typeof planBattle>
   try {
     planned = planBattle(store().game, { terrain: locationTerrainText(store().game), offset: opp.offset, noLoot: true })
@@ -402,7 +468,7 @@ async function fight(id: string, enc: TradeEncounter, exposed: boolean): Promise
 }
 
 /** 打完之后坐化了：交易直接结束 */
-function deadAfterFight(): boolean {
+export function deadAfterFight(): boolean {
   if (store().game.status !== 'dead') return false
   store().setTrade(null)
   return true
@@ -502,6 +568,8 @@ export function tradeLeave(how: 'avoid' | 'leave'): void {
   if (!t || t.busy) return
   const nick = t.encounter?.text.nick ?? '对方'
   store().appendEntry('action', how === 'avoid' ? '绕开' : '离开')
+  // 市集铺子只有「离开」
+  if (t.encounter?.who === 'market') return endTrade(`你走出${t.encounter.shop?.name ?? '铺子'}，离了市集。`)
   const left = t.encounter?.who === 'friend' ? `你与${nick}各自收好东西。` : `你别过${nick}，继续上路。`
   endTrade(how === 'avoid' ? `你没有理会${nick}，径直走过。` : left)
 }

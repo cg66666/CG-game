@@ -140,10 +140,10 @@ export const NODES: ModuleNode[] = [
     id: 'trade2',
     name: '交易二期',
     layer: 'event',
-    status: 'spec',
-    desc: '交易的七种契机里还没做的部分：市集、熟人买卖、败敌赎命、拍卖会、截杀。规格已定，还没写代码。',
-    engine: '—',
-    web: '—',
+    status: 'done',
+    desc: '交易的二期契机：地图市集、拍卖会、截杀、败敌赎命。规则见 docs/trade.md。',
+    engine: 'modules/trade/',
+    web: 'trade/、events/combat.ts',
   },
   {
     id: 'combat',
@@ -262,12 +262,12 @@ export const NODES: ModuleNode[] = [
     path: ['trade', 'mystic'],
   },
 
-  // ---- 子项：交易二期（规格已定，不在事件表里，没有概率） ----
-  { id: 'market', name: '市集', layer: 'sub', status: 'spec', desc: '随机市集，多个摊位可逛。规格已定，未实现。', engine: '—', web: '—' },
+  // ---- 子项：交易二期（不在事件表里，没有概率） ----
+  { id: 'market', name: '市集', layer: 'sub', status: 'done', desc: '地图上每片最低一级区域有一两处市集，一处一间铺子，同一年里货不变、跨年刷新，可讨价。', engine: 'modules/trade/market.ts、market-state.ts', web: 'trade/flow.ts、trade/TradePanel.tsx' },
   { id: 'acquaint', name: '熟人买卖', layer: 'sub', status: 'done', desc: '与已结识的人物买卖或置换，从交际的熟人相遇进入：钱或物 / 只能物两种结算，部分场次可讨价，不能抢夺。', engine: 'modules/trade/acquaintance.ts', web: 'trade/' },
-  { id: 'ransom', name: '败敌赎命', layer: 'sub', status: 'spec', desc: '战胜敌人后对方出钱买命。规格已定，未实现。', engine: '—', web: '—' },
-  { id: 'auction', name: '拍卖会', layer: 'sub', status: 'spec', desc: '竞价拍卖稀有物品。规格已定，未实现。', engine: '—', web: '—' },
-  { id: 'ambush', name: '截杀', layer: 'sub', status: 'spec', desc: '路遇截杀的交易契机，走战斗。规格已定，未实现。', engine: '—', web: '—' },
+  { id: 'ransom', name: '败敌赎命', layer: 'sub', status: 'done', desc: '游历战斗得胜后，修士类对手有 20% 出钱买命；收下放人成仇人，或斩杀。', engine: 'modules/trade/ransom.ts', web: 'trade/ransomFlow.ts、events/combat.ts' },
+  { id: 'auction', name: '拍卖会', layer: 'sub', status: 'done', desc: '逛市集时 10% 遇上，每场三件，可寄拍一件，和来客竞价。', engine: 'modules/trade/auction.ts', web: 'trade/auctionFlow.ts、trade/AuctionPanel.tsx' },
+  { id: 'ambush', name: '截杀', layer: 'sub', status: 'done', desc: '拍卖散场后，拍得东西的可能被落败的竞拍者拦路抢夺，走战斗或逃跑。', engine: 'modules/trade/auction.ts', web: 'trade/auctionFlow.ts' },
 
   // ---- 基础层 ----
   {
@@ -366,13 +366,15 @@ export const LINKS: ModuleLink[] = [
   { source: 'trade1', target: 'bandit', kind: 'flow', note: '交易来人' },
   { source: 'trade1', target: 'mystic', kind: 'flow', note: '交易来人' },
 
-  // ---- 规划中：规格已定、还没实现 ----
-  { source: 'trade1', target: 'trade2', kind: 'planned', note: '交易二期在一期之上扩展七种契机' },
-  { source: 'trade2', target: 'market', kind: 'planned', note: '二期契机' },
+  // ---- 交易二期的契机 ----
+  { source: 'trade1', target: 'trade2', kind: 'flow', note: '交易二期在一期之上扩展契机' },
+  { source: 'trade2', target: 'market', kind: 'flow', note: '二期契机' },
+  { source: 'travel', target: 'market', kind: 'flow', note: '地图入口：站在市集所在的地点时逛市集，不耗时、不掷事件' },
+  { source: 'market', target: 'auction', kind: 'flow', note: '逛市集时 10% 遇上拍卖会' },
+  { source: 'auction', target: 'ambush', kind: 'flow', note: '拍卖散场后，拍得东西的可能遭截杀' },
+  { source: 'ambush', target: 'combat', kind: 'flow', note: '截杀走战斗或逃跑' },
+  { source: 'combat', target: 'ransom', kind: 'flow', note: '游历战斗得胜后，修士类对手 20% 买命' },
   { source: 'trade1', target: 'acquaint', kind: 'flow', note: '熟人买卖' },
-  { source: 'trade2', target: 'ransom', kind: 'planned', note: '二期契机' },
-  { source: 'trade2', target: 'auction', kind: 'planned', note: '二期契机' },
-  { source: 'trade2', target: 'ambush', kind: 'planned', note: '二期契机' },
 
   // ---- 影响：按 docs/modules.md「模块之间的影响」 ----
   { source: 'travel', target: 'time', kind: 'effect', note: '游历花时间' },

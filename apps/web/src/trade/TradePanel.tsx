@@ -18,6 +18,8 @@ import {
 import { useState } from 'react'
 import { useGameStore, type TradeUi, type TradeView } from '../game/store'
 import { AiLoading } from '../shell/AiLoading'
+import { AuctionPanel } from './AuctionPanel'
+import { openAuctionLobby } from './auctionFlow'
 import { tradeBuy, tradeCancelHaggle, tradeHaggle, tradeLeave, tradePickHaggle, tradeRob, tradeSell, tradeSwap } from './flow'
 
 const WRAP =
@@ -174,14 +176,14 @@ function GoodsList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
   )
 }
 
-/** 你的行囊 · 卖给他/她：卖价、讨价、卖出 */
+/** 你的行囊 · 卖给他/她（市集是卖给铺子）：卖价、讨价、卖出 */
 function SellList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
   const game = useGameStore((s) => s.game)
   const busy = trade.busy !== null
-  const ta = enc.female ? '她' : '他'
+  const to = enc.who === 'market' ? '铺子' : enc.female ? '她' : '他'
   return (
-    <section aria-label={`你的行囊 · 卖给${ta}`} className="flex flex-col gap-2">
-      <h3 className={SECTION}>你的行囊 · 卖给{ta}</h3>
+    <section aria-label={`你的行囊 · 卖给${to}`} className="flex flex-col gap-2">
+      <h3 className={SECTION}>你的行囊 · 卖给{to}</h3>
       {game.inventory.length === 0 ? (
         <p className="m-0 text-sm text-ink-soft">行囊空空。</p>
       ) : (
@@ -220,21 +222,44 @@ function SellList({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
 
 function ShopView({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
   const wallet = useGameStore((s) => s.game.wallet)
+  const auctionOpen = useGameStore((s) => s.game.market?.auction === 'open')
   const busy = trade.busy !== null
   const t = enc.text
+  const market = enc.who === 'market'
+  const shop = market ? enc.shop : undefined
   return (
     <>
       {busy && <BusyText busy={trade.busy} />}
       <div className="flex flex-col gap-1">
+        {shop && (
+          <>
+            <div className="flex flex-wrap items-baseline gap-2" data-testid="market-shop">
+              <span className="font-serif-cn text-base tracking-widest text-cinnabar">
+                {shop.place} · {shop.name}
+              </span>
+              <span className={`${TAG} border-gold text-gold`}>{shop.kind}</span>
+              <SourceTag source={enc.source} />
+            </div>
+            <p className="m-0 text-xs leading-relaxed text-ink-soft">{shop.desc}</p>
+          </>
+        )}
         <div className="flex flex-wrap items-baseline gap-2">
-          <span className="font-serif-cn text-base tracking-widest text-cinnabar">{t.nick}</span>
+          <span className={`font-serif-cn tracking-widest ${shop ? 'text-sm text-ink' : 'text-base text-cinnabar'}`}>{t.nick}</span>
           {enc.who === 'mystic' && <span className={`${TAG} border-gold text-gold`}>神秘商人</span>}
-          <SourceTag source={enc.source} />
+          {!shop && <SourceTag source={enc.source} />}
         </div>
         {t.look && <p className="m-0 text-xs leading-relaxed text-ink-soft">{t.look}</p>}
         <p className="m-0 font-serif-cn text-sm leading-relaxed text-ink">{t.open}</p>
-        {enc.friend && trade.offlineReason && <p className="m-0 text-xs leading-relaxed break-words text-ink-soft">生成失败：{trade.offlineReason}</p>}
+        {(enc.friend || market) && trade.offlineReason && <p className="m-0 text-xs leading-relaxed break-words text-ink-soft">生成失败：{trade.offlineReason}</p>}
       </div>
+      {market && auctionOpen && (
+        <div className="flex flex-wrap items-center gap-2 rounded-sm border border-cinnabar px-3 py-2" data-testid="market-auction">
+          <span className="min-w-0 flex-1 font-serif-cn text-sm tracking-widest text-cinnabar">今日此地有拍卖会</span>
+          <button type="button" className={BTN_PRIMARY} disabled={busy} onClick={openAuctionLobby}>
+            去拍卖会
+          </button>
+        </div>
+      )}
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs leading-relaxed">
         {enc.friend && (
           <>
@@ -253,7 +278,7 @@ function ShopView({ trade, enc }: { trade: TradeUi; enc: TradeEncounter }) {
           {formatWallet(wallet)}
         </dd>
       </dl>
-      {!enc.friend && (
+      {!enc.friend && !market && (
         <div className="flex flex-wrap items-center gap-2">
           {canRob(enc) && (
             <>
@@ -340,12 +365,14 @@ export function TradePanel() {
   return (
     <div className={WRAP} data-testid="trade-panel">
       <div className="mx-auto flex max-h-[60dvh] max-w-160 flex-col gap-3 overflow-y-auto overscroll-contain">
-        {!enc ? (
+        {trade.view.kind === 'dialog' ? (
+          <DialogView view={trade.view} />
+        ) : trade.view.kind === 'auctionLobby' || trade.view.kind === 'auction' ? (
+          <AuctionPanel trade={trade} />
+        ) : !enc ? (
           <BusyText busy={trade.busy} />
         ) : trade.view.kind === 'haggle' ? (
           <HaggleView trade={trade} view={trade.view} />
-        ) : trade.view.kind === 'dialog' ? (
-          <DialogView view={trade.view} />
         ) : (
           <ShopView trade={trade} enc={enc} />
         )}

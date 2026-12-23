@@ -10,6 +10,7 @@ import {
   hasUnnamedRegion,
   locationChain,
   locationLabel,
+  marketCellIds,
   scaleName,
   travelEstimate,
   wanderEstimate,
@@ -21,6 +22,7 @@ import {
 import { useGameStore, type MapDetailState } from '../game/store'
 import { canTravelNow, retryDetail, runMapTasks, travel, wanderIn } from '../map/flow'
 import { fitView, pickAt, terrainFill, toPoints, viewOf, type View } from '../map/layout'
+import { visitMarket } from '../trade/flow'
 
 const BTN =
   'min-h-11 rounded-sm border border-gold/60 px-3 font-serif-cn text-sm tracking-widest text-ink hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
@@ -33,6 +35,7 @@ const CELL_STROKE = [
 ]
 const LABEL_FONT_PX = 11 // 地名的屏幕字号：固定，不随缩放变化
 const LABEL_RANK_MIN_PX = 46 // 一级格子的平均边长在屏幕上不小于这个值，才在这一级写地名
+const MARKET_MARK_PX = 7 // 市集方印的屏幕边长
 const CLICK_RANK_MIN_PX = 14 // 点击选中这一级格子，要求它在屏幕上不小于这个边长，否则退到更粗的一级
 const ROOT_SIZE = 1000 // 最高一级区域是 [0, 1000]²，视图不会超出它
 
@@ -120,6 +123,54 @@ function Labels({ geo, view, px }: { geo: GeoMap; view: View; px: number }) {
   return <>{out}</>
 }
 
+/** 市集方印：画在地名上方；只画视图里的，最低一级的地名能显示时才画 */
+function MarketMarks({ geo, view, px, ids }: { geo: GeoMap; view: View; px: number; ids: ReadonlySet<string> }) {
+  if (rankFor(geo, view.size, px, LABEL_RANK_MIN_PX) !== 0) return null
+  const unit = view.size / px
+  const side = MARKET_MARK_PX * unit
+  const half = view.size / 2
+  return (
+    <g pointerEvents="none">
+      {[...ids].map((id) => {
+        const c = geo.cellById.get(id)
+        if (!c || Math.abs(c.center[0] - view.cx) > half || Math.abs(c.center[1] - view.cy) > half) return null
+        return (
+          <rect
+            key={id}
+            data-testid="map-market"
+            x={c.center[0] - side / 2}
+            y={c.center[1] - 17 * unit}
+            width={side}
+            height={side}
+            rx={unit}
+            fill="var(--cinnabar)"
+            stroke="var(--paper)"
+            strokeWidth={1.2 * unit}
+          />
+        )
+      })}
+    </g>
+  )
+}
+
+/** 地点名后的「市」字小标记 */
+function MarketTag() {
+  return (
+    <span title="市集" className="ml-1 inline-block rounded-sm border border-cinnabar px-0.5 text-[10px] leading-tight text-cinnabar">
+      市
+    </span>
+  )
+}
+
+/** 主角就在市集时的入口按钮 */
+function MarketButton({ canGo }: { canGo: boolean }) {
+  return (
+    <button type="button" className={BTN} disabled={!canGo} onClick={() => void visitMarket()}>
+      逛市集
+    </button>
+  )
+}
+
 /** 前往按钮旁：预计路程年数和保底修为 */
 function TravelInfo({ cellId }: { cellId: string }) {
   const game = useGameStore((s) => s.game)
@@ -187,12 +238,17 @@ function CellDescription({ know, pending, failure }: { know: ReturnType<typeof c
 }
 
 /** 地图下方的「当前所在」：从小到大依次列出当前地点、所在乡野、所在郡县的名字、地形和描述，可折叠，默认展开地点和乡野 */
-function CurrentPlace({ game, mapDetail }: { game: Parameters<typeof locationChain>[0]; mapDetail: MapDetailState }) {
+function CurrentPlace({ game, mapDetail, inMarket, canGo }: { game: Parameters<typeof locationChain>[0]; mapDetail: MapDetailState; inMarket: boolean; canGo: boolean }) {
   const chain = locationChain(game)
   const [open, setOpen] = useState<Record<number, boolean>>({})
   return (
     <section aria-label="当前所在" data-testid="current-place" className="flex flex-col gap-1.5">
       <h3 className="m-0 font-serif-cn text-xs tracking-[0.3em] text-ink-soft">当前所在</h3>
+      {inMarket && (
+        <div className="self-start">
+          <MarketButton canGo={canGo} />
+        </div>
+      )}
       {chain.map(({ cell, region }, i) => {
         const know = cellKnowledge(game, cell)
         const isOpen = open[i] ?? i < 2
@@ -232,7 +288,7 @@ const CHIP = (active: boolean) =>
   }`
 
 /** 地点列表里的一个区域：点开才渲染下级，三四百个地点不会一次全部平铺 */
-function RegionNode({ region, lowest, currentId, onPick, depth }: { region: GeoRegion; lowest: number; currentId: string; onPick: (c: GeoCell) => void; depth: number }) {
+function RegionNode({ region, lowest, currentId, markets, onPick, depth }: { region: GeoRegion; lowest: number; currentId: string; markets: ReadonlySet<string>; onPick: (c: GeoCell) => void; depth: number }) {
   const [open, setOpen] = useState(false)
   const isLeafRegion = region.level === lowest
   return (
@@ -257,11 +313,12 @@ function RegionNode({ region, lowest, currentId, onPick, depth }: { region: GeoR
             {region.cells.map((c) => (
               <button key={c.id} type="button" data-testid="cell-chip" onClick={() => onPick(c)} className={CHIP(c.id === currentId)}>
                 {c.name}
+                {markets.has(c.id) && <MarketTag />}
               </button>
             ))}
           </div>
         ) : (
-          region.cells.map((c) => c.child && <RegionNode key={c.id} region={c.child} lowest={lowest} currentId={currentId} onPick={onPick} depth={depth + 1} />)
+          region.cells.map((c) => c.child && <RegionNode key={c.id} region={c.child} lowest={lowest} currentId={currentId} markets={markets} onPick={onPick} depth={depth + 1} />)
         ))}
     </div>
   )
@@ -276,6 +333,7 @@ export function MapPanel() {
   const mapDetail = useGameStore((s) => s.mapDetail)
   const root = game.map?.root
   const geo = useMemo(() => geoMapOf(game), [root, game.seed]) // eslint-disable-line react-hooks/exhaustive-deps
+  const markets = useMemo(() => marketCellIds(game), [game.map, game.seed]) // eslint-disable-line react-hooks/exhaustive-deps
   const here = currentLocation(game)
   const chain = locationChain(game) // 从最低一级到最高一级
   const homeKey = geo ? `${geo.root.id}|${geo.lowestLevel}` : ''
@@ -458,6 +516,7 @@ export function MapPanel() {
   const unnamed = hasUnnamedRegion(game)
   const unitPx = view.size / px // 一个屏幕像素 = 多少根坐标单位
   const hero = here.cell.center
+  const inMarket = markets.has(here.cell.id)
   const labelOf = (i: number) => (i === 0 ? `本地·${scaleName(chain[i]!.region.level)}` : scaleName(chain[i]!.region.level))
 
   return (
@@ -506,6 +565,7 @@ export function MapPanel() {
         onClick={onMapClick}
       >
         <MapLayers geo={geo} />
+        <MarketMarks geo={geo} view={view} px={px} ids={markets} />
         <Labels geo={geo} view={view} px={px} />
         {selected && (
           <g pointerEvents="none">
@@ -539,7 +599,7 @@ export function MapPanel() {
         </g>
       </svg>
       <p className="m-0 text-xs leading-relaxed text-ink-soft">
-        {scaleName(geo.root.level)}·{geo.root.name}（{geo.leaves.length} 处地点）　滚轮 / 双指缩放，拖拽平移，点格子查看
+        {scaleName(geo.root.level)}·{geo.root.name}（{geo.leaves.length} 处地点）　滚轮 / 双指缩放，拖拽平移，点格子查看；朱砂小方印是市集
       </p>
 
       {selected && (
@@ -549,6 +609,7 @@ export function MapPanel() {
               {selected.name}
             </span>
             <span className="rounded-sm border border-line px-1.5 py-0.5 text-xs tracking-widest text-ink-soft">{selected.terrain}</span>
+            {markets.has(selected.id) && <span className="rounded-sm border border-cinnabar px-1.5 py-0.5 text-xs tracking-widest text-cinnabar">市集</span>}
           </div>
           {know && (
             <CellDescription
@@ -567,7 +628,10 @@ export function MapPanel() {
           )}
           {selectedIsLeaf ? (
             selected.id === here.cell.id ? (
-              <span className="self-start rounded-sm border border-cinnabar px-2 py-1 text-xs tracking-widest text-cinnabar">你在这里</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-sm border border-cinnabar px-2 py-1 text-xs tracking-widest text-cinnabar">你在这里</span>
+                {inMarket && <MarketButton canGo={canGo} />}
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -596,7 +660,7 @@ export function MapPanel() {
         </section>
       )}
 
-      <CurrentPlace game={game} mapDetail={mapDetail} />
+      <CurrentPlace game={game} mapDetail={mapDetail} inMarket={inMarket} canGo={canGo} />
 
       <section aria-label="可前往的地点" className="flex flex-col gap-1.5">
         <h3 className="m-0 font-serif-cn text-xs tracking-[0.3em] text-ink-soft">本地地点</h3>
@@ -604,6 +668,7 @@ export function MapPanel() {
           {here.region.cells.map((c) => (
             <button key={c.id} type="button" data-testid="cell-chip" onClick={() => pick(c)} className={CHIP(c.id === here.cell.id)}>
               {c.name}
+              {markets.has(c.id) && <MarketTag />}
             </button>
           ))}
         </div>
@@ -615,7 +680,7 @@ export function MapPanel() {
         >
           {showAll ? '收起其他地点' : `更多……（全部 ${geo.leaves.length} 处地点）`}
         </button>
-        {showAll && <RegionNode region={geo.root} lowest={geo.lowestLevel} currentId={here.cell.id} onPick={pick} depth={0} />}
+        {showAll && <RegionNode region={geo.root} lowest={geo.lowestLevel} currentId={here.cell.id} markets={markets} onPick={pick} depth={0} />}
       </section>
     </div>
   )

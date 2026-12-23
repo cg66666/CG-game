@@ -201,6 +201,8 @@ export interface StartBattleOptions {
   plan?: BattlePlan
   /** 已知对手：传了就跳过「生成敌人」，用它当敌人（plan 里的强弱照用，应当 hasLoot = false） */
   opponent?: KnownOpponent
+  /** 战斗结算之后调用一次（没开打、出错或取消时不调用） */
+  onSettled?: (info: { plan: BattlePlan; enemy: Enemy; outcome: BattleOutcome }) => void
 }
 
 async function runBattle(
@@ -208,6 +210,7 @@ async function runBattle(
   prompts: Record<PromptKey, LoadedPrompt>,
   given: BattlePlan | undefined,
   opponent: KnownOpponent | undefined,
+  onSettled: StartBattleOptions['onSettled'],
 ): Promise<BattleOutcome> {
   const signal = ctrl.signal
   const client = getLlmClient()
@@ -405,6 +408,7 @@ async function runBattle(
   // 5. 结算
   // 战利品只有「有」才算数；遭遇提示里不透露有没有
   store().commitResult(applyBattleResult(resolved.game, plan, resolved.outcome, plan.hasLoot ? enemy.loot : undefined, rolled.triggered))
+  onSettled?.({ plan, enemy, outcome: resolved.outcome })
   return resolved.outcome
 }
 
@@ -438,7 +442,7 @@ export async function startBattle(options: StartBattleOptions = {}): Promise<Bat
   const ctrl = new AbortController()
   st.setCombat({ phase: 'preparing', abort: ctrl })
   try {
-    return await runBattle(ctrl, prompts, options.plan, options.opponent)
+    return await runBattle(ctrl, prompts, options.plan, options.opponent, options.onSettled)
   } catch (e) {
     // 开新游戏打断的：状态已清空，不再追加提示
     if (store().combat?.abort !== ctrl) return null

@@ -17,10 +17,16 @@ export interface DevSettings {
   tradeWho: 'normal' | 'bandit' | 'mystic' | null
   /** 交易：本场能否讨价强制为可 / 不可；null 为正常掷 */
   tradeHaggle: 'yes' | 'no' | null
+  /** 逛市集必有拍卖会 */
+  auctionAlways: boolean
+  /** 拍得东西后必遭截杀 */
+  waylayAlways: boolean
+  /** 游历战斗得胜后必有败敌赎命（不限敌人种类） */
+  ransomAlways: boolean
 }
 
 export function defaultDevSettings(): DevSettings {
-  return { enabled: false, alwaysEvent: false, forceEvent: null, forceContent: null, tradeWho: null, tradeHaggle: null }
+  return { enabled: false, alwaysEvent: false, forceEvent: null, forceContent: null, tradeWho: null, tradeHaggle: null, auctionAlways: false, waylayAlways: false, ransomAlways: false }
 }
 
 /**
@@ -40,6 +46,9 @@ export function parseDevSettings(raw: string | null): DevSettings {
       forceContent: parseEventContentKey(o.forceContent) ? (o.forceContent as string) : null,
       tradeWho: oneOf(o.tradeWho, ['normal', 'bandit', 'mystic'] as const),
       tradeHaggle: oneOf(o.tradeHaggle, ['yes', 'no'] as const),
+      auctionAlways: o.auctionAlways === true,
+      waylayAlways: o.waylayAlways === true,
+      ransomAlways: o.ransomAlways === true,
     }
   } catch {
     return d

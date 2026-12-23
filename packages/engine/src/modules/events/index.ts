@@ -1,6 +1,6 @@
 // 游历事件模块：两层概率表（data.ts 的 EVENT_TABLE：模块 → 内容 → 子内容）、掷模块、掷内容、事件类型定义，以及每个模块的引擎侧入口 ENGINE_EVENT_HANDLERS。
 // 遇事时先掷模块（rollEventType），再在模块的内容表里逐层抽到一项内容（rollContentPath），然后交给这个模块的引擎侧入口生成事件。
-// 战斗、奇遇有引擎侧入口；其余模块入口为 null，生成只带路径和预兆的事件（交易的实际内容在前端按路径接入，任务、宗门、交际是占位）。
+// 战斗、奇遇有引擎侧入口；其余模块入口为 null，生成只带路径和预兆的事件（交易的实际内容在前端按路径接入，交际也已实现，历险、任务、宗门是占位）。
 import type { GameState } from '../../game'
 import { nextRandom } from '../../random'
 import type { BattlePlan } from '../combat'
