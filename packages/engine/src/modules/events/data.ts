@@ -283,7 +283,8 @@ export function parseEventContentKey(key: unknown): { type: EventType; path: str
 // 机缘是奇遇里的一种内容（上面 EVENT_TABLE.encounter 的 fortune）：不需要主角选择，由 AI 自由发挥写成一段经历（提示词 prompts/incident.md）；
 // 结果由代码定好：大部分是好事，少部分是小挫折。
 // 人物属性「运」和它挂钩：运为 0 时机缘不可用；每触发一次降低运，按收获不同扣不同的运（见 INCIDENT_RESULTS 的 luckCost）。
-// 机缘多久发生一次不看运，由两层表决定（奇遇 0.25 × 机缘 0.2083，每次游历约 5%）。运以后怎么提升，作者再补充。运不计入战力。
+// 机缘多久发生一次不看运，由两层表决定（奇遇 0.25 × 机缘 0.2083，每次游历约 5%）。
+// 运靠修为精进（game/luck.ts）和机缘的「转运」结果增加；以后任务完成也会加运。运为 0 时靠修为精进恢复。运不计入战力。
 
 export const INCIDENTS = {
   /** 好事·修为：当前小境界所需修为 × 此比例，算外部经验（可以越过临破） */
@@ -304,9 +305,11 @@ export const INCIDENTS = {
   expLossRatio: 0.05,
   /** 小挫折·耽搁：多花这么多年（走公共时间推进，会检查寿元和道境步时） */
   delayYears: 1,
+  /** 好事·转运【草稿】：运加这么多（最高 LUCK.max）；运已满时这种结果改成修为 */
+  luckGain: 10,
 }
 
-export type IncidentResult = 'exp' | 'breakthrough' | 'heal' | 'technique' | 'item' | 'attr' | 'enlightenment' | 'expLoss' | 'delay'
+export type IncidentResult = 'exp' | 'luck' | 'breakthrough' | 'heal' | 'technique' | 'item' | 'attr' | 'enlightenment' | 'expLoss' | 'delay'
 
 /** 一种结果的定义 */
 export interface IncidentResultDef {
@@ -325,14 +328,16 @@ export interface IncidentResultDef {
 
 /**
  * 机缘内部占比（用户 2026-12-08 定）：悟道 3%、小挫折 5%（修为稍损 2.5%、耽搁一年 2.5%），
- * 其余 92% 按原来好事之间的比例分（修为 0.33、功法感悟 0.12、疗伤 0.08、突破 0.12、实物 0.2、属性淬炼 0.15，合计 1）。
+ * 其余 92% 在其他好事之间分（修为 0.25、转运 0.08【草稿】、功法感悟 0.12、疗伤 0.08、突破 0.12、实物 0.2、属性淬炼 0.15，合计 1）。
  * 改占比：改下面 OTHER_GOOD_SHARE 和各项乘的比例即可，所有 weight 合计应为 1。
  */
 const OTHER_GOOD_SHARE = 0.92
 
 /** 每种结果：好坏、占比、扣运、给 AI 的结果一句话、事件里的汇总文字；作者可以直接改这张表 */
 export const INCIDENT_RESULTS: Record<IncidentResult, IncidentResultDef> = {
-  exp: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.33, luckCost: 3, outcome: '偶有所悟，修为小涨', summary: '途中偶得机缘，修为 +{n}' },
+  exp: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.25, luckCost: 3, outcome: '偶有所悟，修为小涨', summary: '途中偶得机缘，修为 +{n}' },
+  // 转运【草稿】：不扣运，运加 INCIDENTS.luckGain
+  luck: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.08, luckCost: 0, outcome: '时来运转，冥冥中气运渐起', summary: '时来运转，运 +{n}' },
   technique: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.12, luckCost: 3, outcome: '对《{name}》忽有所悟', summary: '《{name}》感悟 +{n}' },
   heal: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.08, luckCost: 2, outcome: '得一剂疗伤良方', summary: '得疗伤良方，疗伤 +1' },
   breakthrough: { kind: 'good', weight: OTHER_GOOD_SHARE * 0.12, luckCost: 4, outcome: '心境通透，于突破有益', summary: '心境通透，下次突破成功率 +{n}%' },

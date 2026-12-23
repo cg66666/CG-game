@@ -139,4 +139,12 @@ export const SOCIAL = {
   unreachableGap: 2,
   /** 寻访耗时 = 主角本境界寿元 × 此比例，至少 1 年【草稿】 */
   seekLifespanRatio: 0.01,
+
+  // ---- 赠礼（主角送人，present.ts） ----
+  /** 比值 = 物品估值 ÷ 对方当前大境界的平均身家；好感 += 1 + round(比值 × 此系数)，再夹到下面的上下限【草稿】 */
+  presentFavorRatio: 20,
+  presentFavorMin: 1,
+  presentFavorMax: 15,
+  /** 反应文字分档：好感增量达到第一个数是中档，达到第二个数是上档【草稿】 */
+  presentReactionTiers: [5, 10] as const,
 }

@@ -1,7 +1,7 @@
 // 交际流程（游历「交际」事件：生人相遇四档与熟人的各种内容，规则见 docs/social.md）。
 // 掷出这次相遇（引擎 createMeeting，文字先用离线文案）→ AI 写文字（失败沿用离线文案）→ 写开场叙事 → 按内容分流：
 // 擦肩而过 / 点头之交当场结束；叙旧 / 论道 / 赠与当场结算；抉择与正与人交战等玩家选；仇人挑衅 / 偷袭直接开打；
-// 熟人买卖不调这里的 AI，转给交易流程。没动手为敌的熟人内容收场时，能邀同行就先问一句。
+// 熟人买卖不调这里的 AI，转给交易流程。没动手为敌的熟人内容收场时，能邀同行或能赠礼就先停一停。
 // 结束后这次游历才算完。好感、境界、生死全由引擎算，这里只管调用 AI、更新界面状态和往叙事里追加条目。
 // 交际不耗时（战斗按战斗规则结算）。
 import {
@@ -10,9 +10,12 @@ import {
   applyMeetingText,
   betrayOpponent,
   canInvite,
+  canPresent,
   createMeeting,
   dismissCompanion,
+  givePresent,
   inviteCompanion,
+  presentItemName,
   meetingPromptFile,
   meetingPromptVars,
   meetingSchemaFor,
@@ -149,13 +152,13 @@ function settleAndEnd(action: (game: GameState) => ActionResult, narration?: str
 }
 
 /**
- * 没动手为敌的内容结算后收场：熟人能邀同行（好感够、有名额、在世、还没同行）就停在「邀其同行 / 就此别过」，否则直接结束。
- * 生人（还没进人脉时 id 为空）不问。
+ * 没动手为敌的内容结算后收场：熟人能邀同行（好感够、有名额、在世、还没同行）或能赠礼（今年还没送过、行囊不空）
+ * 就停在收场画面，否则直接结束。生人（还没进人脉时 id 为空）不问。
  */
 function settleAndWrapUp(id: string, m: Meeting, action: (game: GameState) => ActionResult, narration?: string): void {
   const ok = settle(action, narration)
   const { game } = store()
-  if (ok && m.person.id && game.status !== 'dead' && canInvite(game, m.person.id)) {
+  if (ok && m.person.id && game.status !== 'dead' && (canInvite(game, m.person.id) || canPresent(game, m.person.id))) {
     store().patchSocial(id, { view: { kind: 'invite' }, busy: null })
     return
   }
@@ -394,7 +397,7 @@ export function socialDecide(fate: 'kill' | 'spare'): void {
 
 // ---- 同行 ----
 
-/** 取当前这场停在「邀其同行 / 就此别过」的相遇 */
+/** 取当前这场停在收场画面（邀其同行 / 赠礼 / 就此别过）的相遇 */
 function inviting(): Meeting | null {
   const s = current()
   if (!s || !s.meeting || s.busy || s.view.kind !== 'invite') return null
@@ -408,6 +411,32 @@ export function socialInvite(): void {
   store().appendEntry('action', '邀其同行')
   const narration = canInvite(store().game, m.person.id) ? `你开口相邀，${m.person.name}欣然应下，与你结伴而行。` : undefined
   settleAndEnd((g) => inviteCompanion(g, m.person.id), narration)
+}
+
+/** 行囊里这件东西在「赠…」行动条目里的叫法 */
+function giftName(itemId: string): string | null {
+  const item = store().game.inventory.find((i) => i.id === itemId)
+  return item ? presentItemName(item) : null
+}
+
+/** 相遇收场时赠礼：送完仍停在收场画面（好感够了就能接着邀） */
+export function socialPresent(itemId: string): void {
+  const m = inviting()
+  const name = giftName(itemId)
+  if (!m || name === null) return
+  store().appendEntry('action', `赠${name}`)
+  settle((g) => givePresent(g, m.person.id, itemId))
+}
+
+/** 人脉面板上给同行者赠礼：不响应的时机同「道别」 */
+export function companionPresent(personId: string, itemId: string): void {
+  const st = store()
+  if (st.combat || st.trade || st.social || st.pendingEvent || st.game.status === 'dead') return
+  const person = st.game.social.people.find((p) => p.id === personId)
+  const name = giftName(itemId)
+  if (!person || person.companionSince === undefined || name === null) return
+  st.appendEntry('action', `赠${name}`)
+  settle((g) => givePresent(g, personId, itemId))
 }
 
 /** 就此别过：不邀 */

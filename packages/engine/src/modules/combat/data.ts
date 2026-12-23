@@ -3,8 +3,6 @@
 // - 词库：每场战斗用种子随机数从里面抽一个，塞进「生成敌人」的提示词当灵感，让 AI 不总写同一类敌人。
 // - COMBAT：战斗数值，字段含义见各行注释。
 
-export const ENEMY_KINDS = ['妖兽', '魔修', '散修', '傀儡', '邪灵', '古尸', '异虫', '剑修', '体修', '阵法师', '药人', '山精'] as const
-
 export const TERRAINS = ['山林', '古墓', '荒原', '雪岭', '沼泽', '废城', '海岛', '峡谷', '溶洞', '古战场', '竹海', '荒漠'] as const
 
 export const ELEMENTS = ['金', '木', '水', '火', '土', '风', '雷', '冰', '毒', '幻'] as const
@@ -25,6 +23,8 @@ export function tierOfOffset(offset: number): Tier {
 export const RATING_LABELS: Record<number, string> = { 4: '上策', 3: '中策', 2: '下策', 1: '败招' }
 
 export const COMBAT = {
+  /** 敌人是修士（人）的概率，否则是异类（不是人）【草稿】；具体是什么由 AI 按敌人境界自由发挥 */
+  humanChance: 0.42,
   /** 一场里插入 0 / 1 / 2 次抉择的概率（用户 2026-12-04 定：每场战斗都要有抉择，0 次的权重为 0，1 次 0.7、2 次 0.3；战力碾压的战斗也照此安排） */
   choiceCountWeights: [0, 0.7, 0.3],
   /** 每次抉择是限时的概率 */

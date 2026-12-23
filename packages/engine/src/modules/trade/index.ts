@@ -66,6 +66,7 @@ export * from './data'
 export * from './bands'
 export * from './money'
 export * from './acquaintance'
+export * from './dismantle'
 export { goodsKindOf, stageValueFactor, rollItemValue, itemValue, rollPriceRoll, hashPriceRoll, worthOf, valueFromRoll, itemWorth } from './value'
 export type { PriceRoll } from './value'
 

@@ -1630,7 +1630,7 @@ describe('奇遇·机缘与运', () => {
   const ENC = { forceType: 'encounter', forceContent: { encounter: ['fortune'] } } as const
 
   it('数值表：运 0–100，初始 40–60；机缘内占比（悟道 3%、小挫折 5%、其余 92% 按原好事比例）；频率不看运；每种结果有占比和 luckCost', () => {
-    expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50 })
+    expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50, stageGain: 3, realmGain: 10 })
     expect('baseChancePerYear' in INCIDENTS).toBe(false)
     expect('maxChancePerYear' in INCIDENTS).toBe(false)
     expect('goodRatio' in INCIDENTS).toBe(false) // 用户 2026-12-08：权重改成机缘内的绝对占比
@@ -1641,12 +1641,12 @@ describe('奇遇·机缘与运', () => {
     expect(w.enlightenment).toBeCloseTo(0.03, 9)
     expect(w.expLoss! + w.delay!).toBeCloseTo(0.05, 9)
     expect(w.expLoss).toBeCloseTo(0.025, 9)
-    const old: Record<string, number> = { exp: 0.33, technique: 0.12, heal: 0.08, breakthrough: 0.12, item: 0.2, attr: 0.15 }
+    const old: Record<string, number> = { exp: 0.25, luck: 0.08, technique: 0.12, heal: 0.08, breakthrough: 0.12, item: 0.2, attr: 0.15 }
     for (const [k, v] of Object.entries(old)) expect(w[k], k).toBeCloseTo(0.92 * v, 9)
     expect(Object.entries(INCIDENT_RESULTS).filter(([, d]) => d.kind === 'bad').map(([k]) => k)).toEqual(['expLoss', 'delay'])
     expect(INCIDENT_RESULTS.enlightenment.kind).toBe('good')
     expect(Object.fromEntries(Object.entries(INCIDENT_RESULTS).map(([k, d]) => [k, d.luckCost]))).toEqual({
-      exp: 3, technique: 3, heal: 2, breakthrough: 4, item: { sameGrade: 6, higherGrade: 10 }, attr: 8, enlightenment: 15, expLoss: 1, delay: 1,
+      exp: 3, luck: 0, technique: 3, heal: 2, breakthrough: 4, item: { sameGrade: 6, higherGrade: 10 }, attr: 8, enlightenment: 15, expLoss: 1, delay: 1,
     })
   })
 
@@ -1683,7 +1683,8 @@ describe('奇遇·机缘与运', () => {
     let n = 0
     const count: Record<string, number> = {}
     for (let i = 0; i < 40_000 && n < 12_000; i++) {
-      const r = rollIncident({ ...luckyGame, techniques: [tech], rng: (i * 2654435761) >>> 0 })
+      // 运不放满（满了「转运」会改成修为，占比就对不上权重）
+      const r = rollIncident({ ...luckyGame, luck: 90, techniques: [tech], rng: (i * 2654435761) >>> 0 })
       if (!r.incident) continue
       n++
       if (r.incident.kind === 'good') good++

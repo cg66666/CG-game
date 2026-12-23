@@ -1,5 +1,5 @@
 import { defineModule } from '../../module'
-import { COMBAT, ELEMENTS, ENEMY_KINDS, TERRAINS, TIER_LABELS, rewardRatioFor, tierOfOffset, type Tier } from './data'
+import { COMBAT, ELEMENTS, TERRAINS, TIER_LABELS, rewardRatioFor, tierOfOffset, type Tier } from './data'
 import {
   CATEGORY_LABELS,
   DEFAULT_DAO_STEPS,
@@ -36,6 +36,7 @@ import {
   type ItemEffect,
 } from '../../game'
 import { nextRandom } from '../../random'
+import { MAP_SCALES, mapTierOf } from '../map'
 import { REALMS, getRealm, requiredCultivation, stageCount, type RealmState } from '../realm'
 import { companionAllies } from '../social/companions'
 
@@ -58,7 +59,10 @@ export interface BattlePlan {
   enemyRealm: RealmState
   /** 敌人战力 = 敌人位置的境界基础值 × 随机(0.9–1.1)，开打前就定好 */
   enemyPower: number
+  /** 「修士」/「异类」两大类，或已知对手的身份（如「散修」「行商」） */
   kind: string
+  /** 敌人是不是人；旧存档里的安排没有这个字段，按不是处理 */
+  human?: boolean
   terrain: string
   element: string
   choices: ChoicePlan[]
@@ -225,6 +229,20 @@ export function lootPromptText(plan: BattlePlan): string {
   return parts.join('，')
 }
 
+/** 填进 enemy.md 的 kind 变量：两大类写成一句说明，已知对手的身份原样返回 */
+export function enemyKindText(plan: BattlePlan): string {
+  if (plan.kind === '修士') return '修士（人），门派、路数、身份自由发挥'
+  if (plan.kind === '异类') return '异类（不是人），妖兽、傀儡、邪灵、古尸、异虫、山精草怪等均可，也可以是更新奇的东西'
+  return plan.kind
+}
+
+/** enemy.md 里按敌人境界取的变量：境界描述与地图层级（写法同交际的 meetingPromptVars） */
+export function enemyRealmVars(plan: BattlePlan): { enemyRealmDescription: string; mapLayer: string; mapSpan: string } {
+  const realm = getRealm(plan.enemyRealm.realmId)
+  const scale = MAP_SCALES[Math.min(mapTierOf(realm?.order ?? 1), MAP_SCALES.length - 1)]!
+  return { enemyRealmDescription: realm?.description ?? '', mapLayer: scale.name, mapSpan: scale.span }
+}
+
 /** 按权重抽下标，返回 [下标, 新随机数状态] */
 function pickWeighted(weights: readonly number[], rng: number): [number, number] {
   const [v, next] = nextRandom(rng)
@@ -248,7 +266,7 @@ function pickOne<T>(list: readonly T[], rng: number): [T, number] {
  * 已知对手（如交易里抢夺的行商）：options.offset 指定敌人比主角高几个小境界（不掷强弱，随机数照样消耗一个），
  * options.noLoot 为 true 时不带战利品（对手的所得由调用方另行结算）。
  * options.enemyRealm 直接指定对手境界（offset 由它反算，优先于 options.offset）；enemyPowerFactor 给对手战力打折；
- * kind 指定对手的类别；ally 是并肩作战的人，同行者（companionAllies）自动并入、排在它前面。
+ * kind 指定对手的身份（传了就按已知的人处理，human = true；不传按 COMBAT.humanChance 掷「修士 / 异类」，两种情况消耗的随机数一样多）；ally 是并肩作战的人，同行者（companionAllies）自动并入、排在它前面。
  * 新选项都不传、也没有同行者时行为和随机数消耗与原来完全一样。
  */
 export function planBattle(
@@ -273,7 +291,8 @@ export function planBattle(
   const offset = options.enemyRealm
     ? stageOffset(game.realm, options.enemyRealm)
     : (options.offset ?? COMBAT.offsetWeights[offsetIndex]!.offset)
-  const [kind, r3] = pickOne(ENEMY_KINDS, r2)
+  const [kindRoll, r3] = nextRandom(r2)
+  const human = options.kind !== undefined || kindRoll < COMBAT.humanChance
   const [pickedTerrain, r4] = pickOne(TERRAINS, r3)
   const terrain = options.terrain ?? pickedTerrain
   const [element, r5] = pickOne(ELEMENTS, r4)
@@ -323,7 +342,8 @@ export function planBattle(
     tier: tierOfOffset(offset),
     enemyRealm,
     enemyPower: power,
-    kind: options.kind ?? kind,
+    kind: options.kind ?? (human ? '修士' : '异类'),
+    human,
     terrain,
     element,
     choices,

@@ -1,11 +1,13 @@
 // 人脉：结识过的人。只显示玩家知道的事——好感、好友 / 仇人之类的标签、天资、推演后的真实境界一律不显示，
 // 排序和样式也只看是否同行、最后见到的年份与是否已听说死讯（见 docs/social.md「面板」）。
 // 修为相去太远、遇不到的人可以「寻访」（花时间），出不出按钮只看引擎的 canSeek（见 docs/social.md「寻访」）。
-import { canSeek, clampYears, formatRealm, seekYears, type Person } from '@cg-game/engine'
+import { canPresent, canSeek, clampYears, formatRealm, seekYears, type Person } from '@cg-game/engine'
+import { useState } from 'react'
 import { formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 import { canTravelNow, seek } from '../map/flow'
-import { socialDismiss } from '../social/flow'
+import { companionPresent, socialDismiss } from '../social/flow'
+import { PresentPicker } from '../social/PresentPicker'
 
 const TAG = 'rounded-sm border px-1.5 py-0.5 text-xs tracking-widest'
 
@@ -31,7 +33,7 @@ function DismissButton({ person }: { person: Person }) {
   return (
     <button
       type="button"
-      className="mt-2 min-h-11 rounded-sm border border-line px-4 text-xs tracking-widest text-ink-soft hover:bg-line/50 focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+      className="min-h-11 rounded-sm border border-line px-4 text-xs tracking-widest text-ink-soft hover:bg-line/50 focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
       disabled={disabled}
       aria-label={`与${person.name}道别`}
       onClick={() => socialDismiss(person.id)}
@@ -39,6 +41,44 @@ function DismissButton({ person }: { person: Person }) {
     >
       道别
     </button>
+  )
+}
+
+/** 同行者的「道别」与「赠礼」；赠礼的禁用条件同道别，另加不能送时置灰并说明原因 */
+function CompanionActions({ person }: { person: Person }) {
+  const busy = useGameStore((s) => s.combat !== null || s.trade !== null || s.social !== null || s.pendingEvent !== null || s.game.status === 'dead')
+  const reason = useGameStore((s) =>
+    s.game.status === 'dead' || canPresent(s.game, person.id) ? null : s.game.inventory.length === 0 ? '行囊空空' : '今年已赠过',
+  )
+  const [picking, setPicking] = useState(false)
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <DismissButton person={person} />
+        <button
+          type="button"
+          className="min-h-11 rounded-sm border border-line px-4 text-xs tracking-widest text-ink-soft hover:bg-line/50 focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+          disabled={busy || reason !== null}
+          aria-label={`赠礼给${person.name}`}
+          aria-expanded={picking}
+          onClick={() => setPicking(!picking)}
+          data-testid="person-present"
+        >
+          赠礼
+        </button>
+        {reason && <span className="text-xs text-ink-soft">{reason}</span>}
+      </div>
+      {picking && !reason && (
+        <PresentPicker
+          disabled={busy}
+          onGive={(itemId) => {
+            setPicking(false)
+            companionPresent(person.id, itemId)
+          }}
+          onCancel={() => setPicking(false)}
+        />
+      )}
+    </div>
   )
 }
 
@@ -103,7 +143,7 @@ function PersonCard({ person }: { person: Person }) {
           </ul>
         </details>
       )}
-      {isCompanion(person) && <DismissButton person={person} />}
+      {isCompanion(person) && <CompanionActions person={person} />}
       <SeekAction person={person} />
     </li>
   )

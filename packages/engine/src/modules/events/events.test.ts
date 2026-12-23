@@ -160,11 +160,12 @@ describe('事件入口表', () => {
   })
 
   it('奇遇·机缘：交给机缘的入口直接结算，不出事件卡；运为 0 时强制机缘按无事处理', () => {
-    const { game, event } = buildTravelEvent({ ...g, luck: 50 }, 'encounter', '某地', 'travel', undefined, ['fortune'])
+    // 运放到上限：「转运」（不扣运）会改成修为，任何结果都扣运
+    const { game, event } = buildTravelEvent({ ...g, luck: 100 }, 'encounter', '某地', 'travel', undefined, ['fortune'])
     expect(event).toMatchObject({ type: 'encounter', path: ['fortune'], avoidable: false, context: 'travel' })
     if (!event || event.type !== 'encounter') return
     expect(event.incident!.luckCost).toBeGreaterThan(0)
-    expect(game.luck).toBe(50 - event.incident!.luckCost)
+    expect(game.luck).toBe(100 - event.incident!.luckCost)
     const dry = buildTravelEvent({ ...g, luck: 0 }, 'encounter', '某地', 'travel', undefined, ['fortune'])
     expect(dry.event).toBeNull()
   })

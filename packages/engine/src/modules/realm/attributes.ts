@@ -13,7 +13,7 @@
 //   小境界（用户 2026-12-08 定，数值草稿）：同一大境界里最高小境界的加成是第一个小境界的 2 倍（gradeBasePower）；缺 stage 的旧物品按第一个小境界。
 //   品级低于主角大境界的失效（只看大境界）。属性型功法同理，满层系数 0.075（见 game/techniques.ts 的 TECHNIQUES.attrRatio），永不失效。
 // - 机缘：奇遇里机缘的「属性淬炼」带来的永久战力加成（GameState.powerBonus），来源显示为「机缘」。
-// - 运：不是战力来源，不计入战力；和奇遇里的机缘挂钩（见 modules/events），每触发一次降低。运的范围和初始值在 LUCK。
+// - 运：不是战力来源，不计入战力；和奇遇里的机缘挂钩（见 modules/events），每触发一次降低；修为精进（game/luck.ts）和机缘「转运」会增加。运的范围、初始值和晋升所加在 LUCK。
 // - 胜率和战力直接挂钩：基础胜率 = 0.5 × r^k，r = 主角战力 / 敌人战力，k = 1（战力相同 50%，战力翻倍正好 100%，可以超过 100%，不封顶）；
 //   只有大境界不同时才有境界压制：d = 主角大境界序号 − 敌人大境界序号；d = 0 没有压制，d < 0 胜率 = 基础胜率 / realmSuppression^|d|，d > 0 胜率 = 1 − (1 − 基础胜率) / realmSuppression^d（基础胜率 ≥ 1 时不变）；
 //   这个「战力对比胜率」≥ 1 时直接判胜（抉择照常出现，只影响叙事）；否则再加抉择评级（正向加成在对方大境界更高时也除以 realmSuppression^|d|）和战斗类宝物 / 功法的加成，
@@ -44,8 +44,11 @@ export const ATTRIBUTE_NUMBERS = {
   realmSuppression: 3,
 }
 
-/** 运的范围和新游戏的初始范围；neutral 是「运为 50」的基准（旧存档补成它） */
-export const LUCK = { min: 0, max: 100, startRange: [40, 60] as const, neutral: 50 }
+/**
+ * 运的范围和新游戏的初始范围；neutral 是「运为 50」的基准（旧存档补成它）。
+ * stageGain【草稿】：每升一个小境界（道境的一步）运加这么多；realmGain【草稿】：突破进入下一个大境界运加这么多。
+ */
+export const LUCK = { min: 0, max: 100, startRange: [40, 60] as const, neutral: 50, stageGain: 3, realmGain: 10 }
 
 /** 一项属性的定义 */
 export interface AttributeDef {
@@ -61,7 +64,7 @@ export interface AttributeDef {
 /** 统一属性表：以后新增属性只在这里加一项 */
 export const ATTRIBUTES: readonly AttributeDef[] = [
   { id: 'power', name: '战力', inPower: true, desc: '实力的总和，战斗胜率按双方战力的比值算' },
-  { id: 'luck', name: '运', inPower: false, desc: '遇机缘（奇遇的一种）会消耗' },
+  { id: 'luck', name: '运', inPower: false, desc: '遇机缘消耗，晋升、转运可增' },
 ]
 
 /** 属性实物 / 属性型功法的效果（常驻提升战力）。原来的 attrAtk / attrDef / attrAgi / attrSpi 已合并成它 */

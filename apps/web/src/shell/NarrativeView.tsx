@@ -16,8 +16,8 @@ const KIND_STYLE: Record<EntryKind, string> = {
 export function NarrativeView({ entries }: { entries: NarrativeEntry[] }) {
   const ref = useRef<HTMLDivElement>(null)
 
-  // 机缘（events:*）的经历要等模型第一行场景收齐才出字，起名时也没有文字：这段时间在叙事末尾放一个占位行，文字一出来（条目变多）就消失
-  const incident = useAiActivity().find((c) => c.label.startsWith('events:'))
+  // 机缘（events:incident*）的经历要等模型第一行场景收齐才出字，起名时也没有文字：这段时间在叙事末尾放一个占位行，文字一出来（条目变多）就消失
+  const incident = useAiActivity().find((c) => c.label.startsWith('events:incident'))
   const [base, setBase] = useState<{ id: number; len: number } | null>(null)
   if (incident && base?.id !== incident.id) setBase({ id: incident.id, len: entries.length })
   const waiting = incident !== undefined && base?.id === incident.id && entries.length <= base.len

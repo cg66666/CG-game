@@ -26,6 +26,7 @@ import type { Incident } from './incident'
 
 export * from './data'
 export * from './incident'
+export * from './act'
 export { ENCOUNTER_HANDLERS, encounterEventBase, type EncounterHandler } from './encounter'
 
 /** 出处：赶路途中（前往）还是游历途中（wander），界面文字不同 */

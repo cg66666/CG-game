@@ -9,12 +9,17 @@ import {
   artifactTriggerChance,
   itemPowerBonus,
   consumableValue,
+  canDismantle,
+  dismantleItem,
+  dismantleValue,
+  formatPrice,
   formatWallet,
   gradeLabel,
   isArtifactExpired,
   type ArtifactEffect,
   type Item,
 } from '@cg-game/engine'
+import { useState } from 'react'
 import { formatNumber } from '../game/format'
 import { useGameStore } from '../game/store'
 
@@ -22,6 +27,10 @@ const TAG = 'rounded-sm border px-1.5 py-0.5 text-xs tracking-widest'
 
 const BTN =
   'min-h-11 rounded-sm border border-gold/60 px-4 font-serif-cn text-sm tracking-widest text-ink hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
+
+/** 次要按钮（拆解、作罢）：比 BTN 弱一些 */
+const SUB_BTN =
+  'min-h-11 rounded-sm border border-line px-4 font-serif-cn text-xs tracking-widest text-ink-soft hover:bg-line/50 active:bg-line focus-visible:outline-2 focus-visible:outline-gold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
 
 /** 消耗品效果的说明，如「修为 +39」「下次突破 +5%」「下次落败免养伤」 */
 function consumableText(item: Item, realm: Parameters<typeof consumableValue>[1]): string {
@@ -42,6 +51,21 @@ function ItemCard({ item }: { item: Item }) {
   const isTechnique = item.effect === 'technique'
   const expired = !consumable && !isTechnique && isArtifactExpired(item, realmId)
   const dead = game.status === 'dead'
+  const trading = useGameStore((s) => s.trade !== null)
+  const socializing = useGameStore((s) => s.social !== null)
+  const [confirming, setConfirming] = useState(false)
+  const dismantleDisabled = dead || busy || trading || socializing
+  const dismantleable = canDismantle(item)
+
+  const doDismantle = () => {
+    try {
+      const r = dismantleItem(useGameStore.getState().game, item.id)
+      useGameStore.getState().commitResult(r)
+    } catch (e) {
+      useGameStore.getState().appendEntry('system', e instanceof Error ? e.message : String(e))
+    }
+    setConfirming(false)
+  }
 
   return (
     <li
@@ -88,7 +112,7 @@ function ItemCard({ item }: { item: Item }) {
             {ARTIFACT_MODULE_LABELS[ARTIFACT_MODULES[item.effect as ArtifactEffect]]}：{EFFECT_LABELS[item.effect]}
           </div>
           {expired ? (
-            <div className="mt-1 text-ink-soft">已失效（低于你的境界）· 分解 / 买卖 / 送人（待实现）</div>
+            <div className="mt-1 text-ink-soft">已失效（低于你的境界），可拆解、卖给商人或赠给熟人</div>
           ) : item.effect === 'attrPower' ? (
             <div className="text-ink" data-testid="attr-bonus">
               常驻：战力 +{formatNumber(Math.round(itemPowerBonus(item, realmId)))}
@@ -97,6 +121,27 @@ function ItemCard({ item }: { item: Item }) {
             <div className="text-ink" data-testid="trigger-chance">
               触发概率 {Math.round(artifactTriggerChance(item, realmId) * 100)}%
             </div>
+          )}
+        </div>
+      )}
+      {dismantleable && (
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {confirming ? (
+            <>
+              <span className="text-xs text-ink-soft">
+                拆解可得 {formatPrice(dismantleValue(item).price, dismantleValue(item).currency)}，拆后不可复原
+              </span>
+              <button type="button" className={SUB_BTN} data-testid="item-dismantle-confirm" disabled={dismantleDisabled} onClick={doDismantle}>
+                拆解
+              </button>
+              <button type="button" className={SUB_BTN} onClick={() => setConfirming(false)}>
+                作罢
+              </button>
+            </>
+          ) : (
+            <button type="button" className={SUB_BTN} data-testid="item-dismantle" disabled={dismantleDisabled} onClick={() => setConfirming(true)}>
+              拆解
+            </button>
           )}
         </div>
       )}

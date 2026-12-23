@@ -19,12 +19,20 @@ import { endTrade, errorMessage, generate, isCurrent, showDialog, spoken, waitTr
 const store = () => useGameStore.getState()
 let seq = 0
 
-export async function runRansom({ plan, enemy }: { plan: BattlePlan; enemy: Enemy }): Promise<void> {
+/** 返回玩家的选择；null = 对方没出钱买命，或中途被打断 */
+export async function runRansom({ plan, enemy }: { plan: BattlePlan; enemy: Enemy }): Promise<'spare' | 'kill' | null> {
   const st = store()
-  if (st.trade || st.combat || st.game.status === 'dead') return
+  if (st.trade || st.combat || st.game.status === 'dead') return null
   const rolled = rollRansom(st.game, plan, activeDev()?.ransomAlways === true)
   st.setGame(rolled.game)
-  if (!rolled.offer) return
+  if (!rolled.offer) return null
+
+  let chosen: 'spare' | 'kill' | null = null
+  const choose = (how: 'spare' | 'kill') => {
+    if (!isCurrent(id)) return
+    chosen = how
+    decide(id, how, offer, enemy)
+  }
 
   const id = `ransom-${Date.now().toString(36)}-${++seq}`
   st.setTrade({ id, encounter: null, view: { kind: 'shop' }, busy: '对方似乎有话要说……' })
@@ -48,12 +56,13 @@ export async function runRansom({ plan, enemy }: { plan: BattlePlan; enemy: Enem
       '败敌赎命',
       [plea, `结算：${enemy.name}愿出 ${price} 买命`],
       [
-        { label: '收下赎金放人', primary: true, onClick: () => decide(id, 'spare', offer, enemy) },
-        { label: '斩杀', onClick: () => decide(id, 'kill', offer, enemy) },
+        { label: '收下赎金放人', primary: true, onClick: () => choose('spare') },
+        { label: '斩杀', onClick: () => choose('kill') },
       ],
     )
   }
   await ended
+  return chosen
 }
 
 function decide(id: string, how: 'spare' | 'kill', offer: RansomOffer, enemy: Enemy): void {

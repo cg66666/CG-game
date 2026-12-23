@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { newGame, type GameState } from '../../game'
 import { extractVars, parsePrompt } from '../../prompts'
 import { planBattle } from '../combat'
-import { ENEMY_KINDS } from '../combat/data'
 import type { Enemy } from '../combat/schemas'
 import { SOCIAL } from '../social/data'
 import ransomMd from './prompts/ransom.md?raw'
 import {
   OFFLINE_RANSOM_TEXTS,
   RANSOM,
+  SPOILS,
   TRADE,
   applyRansomText,
   currencyOf,
@@ -17,13 +17,16 @@ import {
   ransomTextSchemaFor,
   rollRansom,
   settleRansom,
+  settleSpoils,
   walletTotal,
   wealthLiang,
 } from '.'
 
 const at = (realmId = 'riyue', seed = 's'): GameState => ({ ...newGame(seed), realm: { realmId, stage: 0, cultivation: 0 } })
 
+// 指定 kind 即已知的人；异类在此基础上改掉 human
 const planOf = (game: GameState, kind: string) => planBattle(game, { kind, offset: 0 }).plan
+const beastOf = (game: GameState) => ({ ...planOf(game, '异类'), human: false })
 
 const enemy: Enemy = {
   name: '黑鸦道人',
@@ -37,10 +40,11 @@ const enemy: Enemy = {
 const output = { female: false, plea: '饶我一命，我愿出钱赎身。', spare: '他丢下钱财，恨恨离去。', kill: '他应声倒地。', personality: '记仇' }
 
 describe('败敌赎命', () => {
-  it('种类不对：没有赎命，也不消耗随机数', () => {
+  it('异类（含没有 human 字段的旧安排）：没有赎命，也不消耗随机数', () => {
     const game = at()
-    for (const kind of ENEMY_KINDS.filter((k) => !RANSOM.kinds.includes(k))) {
-      const r = rollRansom(game, planOf(game, kind))
+    const old = { ...planOf(game, '散修'), human: undefined }
+    for (const plan of [beastOf(game), old]) {
+      const r = rollRansom(game, plan)
       expect(r.offer).toBeNull()
       expect(r.game).toBe(game)
     }
@@ -62,7 +66,7 @@ describe('败敌赎命', () => {
 
   it('force：不看种类和概率', () => {
     let game = at()
-    const plan = planOf(game, '妖兽')
+    const plan = beastOf(game)
     for (let i = 0; i < 50; i++) {
       const r = rollRansom(game, plan, true)
       expect(r.offer).not.toBeNull()
@@ -103,6 +107,38 @@ describe('败敌赎命', () => {
     expect(foe).toMatchObject({ name: enemy.name, title: enemy.title, look: enemy.appearance, female: true, favor: SOCIAL.favorMerchantFoe, realm: offer.foeRealm })
     expect(foe.deeds[0]!.text).toBe('你收了她的赎金，放她离去')
     expect(r.events[0]!.text).toBe(`结算：收下赎金 ${formatPrice(offer.price, offer.currency)}`)
+  })
+
+  it('搜得钱财：异类没有钱，也不消耗随机数', () => {
+    const game = at()
+    const r = settleSpoils(game, beastOf(game), enemy.name)
+    expect(r.game).toBe(game)
+    expect(r.events).toEqual([])
+  })
+
+  it('搜得钱财：修士的金额在区间内，按敌人大境界的货币进钱包', () => {
+    const factors = TRADE.wealthTiers.map((t) => t.factor)
+    for (const realmId of ['lianti', 'riyue']) {
+      let game = at(realmId)
+      const plan = planOf(game, '散修')
+      const enemyRealmId = plan.enemyRealm.realmId
+      const lo = wealthLiang(enemyRealmId, Math.min(...factors) * SPOILS.share[0])
+      const hi = wealthLiang(enemyRealmId, Math.max(...factors) * SPOILS.share[1])
+      for (let i = 0; i < 100; i++) {
+        const r = settleSpoils(game, plan, enemy.name)
+        const gain = walletTotal(r.game.wallet) - walletTotal(game.wallet)
+        expect(gain >= 1n && gain >= (lo * 99n) / 100n && gain <= (hi * 101n) / 100n).toBe(true)
+        expect(r.events).toEqual([{ kind: 'system', text: `结算：从${enemy.name}身上搜得 ${formatPrice(gain, currencyOf(enemyRealmId))}` }])
+        expect(r.game.rng).not.toBe(game.rng)
+        game = r.game
+      }
+    }
+  })
+
+  it('搜得钱财：同状态同结果', () => {
+    const game = at()
+    const plan = planOf(game, '修士')
+    expect(settleSpoils(game, plan, enemy.name)).toEqual(settleSpoils(game, plan, enemy.name))
   })
 
   it('AI 输出校验', () => {

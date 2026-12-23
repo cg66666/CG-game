@@ -10,6 +10,7 @@ import {
   upgradeSavedGame,
   useItem as engineUseItem,
   type ActionResult,
+  type ActProposal,
   type Auction,
   type DetailFailures,
   type GameEvent,
@@ -181,6 +182,14 @@ export interface SocialUi {
   offlineReason?: string
 }
 
+/** 自由行动的界面状态（见 act/flow.ts，只在内存里，不存档） */
+export interface ActUi {
+  /** 正在等 AI 判断 */
+  busy: boolean
+  /** 听出是现有功能时给玩家确认的提议；null 表示没有 */
+  proposal: ActProposal | null
+}
+
 /** 交际进行中想做别的事时的提示 */
 const SOCIAL_BUSY_TEXT = '正在与人交谈，暂时做不了别的事。'
 
@@ -201,6 +210,8 @@ interface GameStore {
   trade: TradeUi | null
   /** 正在进行的交际（游历「交际」事件，见 social/flow.ts）；null 表示没有。不存档 */
   social: SocialUi | null
+  /** 正在进行的自由行动（见 act/flow.ts）；null 表示没有。不存档 */
+  act: ActUi | null
   /** 打坐若干年 */
   meditate: (years: number) => void
   /** 尝试突破 */
@@ -213,8 +224,6 @@ interface GameStore {
   mountTechnique: (techId: string, mounted: boolean) => void
   /** 外部经验（调试按钮用，以后战斗、奇遇接入） */
   gainExp: (amount: number) => void
-  /** 玩家输入或点选的行动（推演尚未接入，只追加条目） */
-  sendAction: (text: string) => void
   /** 开新游戏并清空叙事 */
   newGame: () => void
 
@@ -245,6 +254,8 @@ interface GameStore {
   patchTrade: (id: string, patch: Partial<Omit<TradeUi, 'id'>>) => void
   /** 设置 / 清掉交际界面状态 */
   setSocial: (social: SocialUi | null) => void
+  /** 设置 / 清掉自由行动的界面状态 */
+  setAct: (act: ActUi | null) => void
   /** 改交际界面状态（只在这场交际还是当前交际时生效） */
   patchSocial: (id: string, patch: Partial<Omit<SocialUi, 'id'>>) => void
   /** 玩家选了抉择的第几项 */
@@ -288,6 +299,7 @@ export const useGameStore = create<GameStore>()(
         pendingEvent: null,
         trade: null,
         social: null,
+        act: null,
         meditate: (years) => {
           if (!blocked()) run((g) => meditateYears(g, years))
         },
@@ -306,13 +318,9 @@ export const useGameStore = create<GameStore>()(
         gainExp: (amount) => {
           if (!blocked()) run((g) => gainExternalExperience(g, amount, '历练'))
         },
-        sendAction: (text) =>
-          set((s) => ({
-            entries: [...s.entries, entry('action', text), entry('system', '（推演尚未接入）')].slice(-MAX_ENTRIES),
-          })),
         newGame: () => {
           get().combat?.abort.abort()
-          set({ ...freshState(), combat: null, pendingEvent: null, trade: null, social: null, mapDetail: emptyMapDetail(), wanderBusy: false })
+          set({ ...freshState(), combat: null, pendingEvent: null, trade: null, social: null, act: null, mapDetail: emptyMapDetail(), wanderBusy: false })
         },
         appendEntry: (kind, text) => {
           const e = entry(kind, text)
@@ -335,6 +343,7 @@ export const useGameStore = create<GameStore>()(
         setTrade: (trade) => set({ trade }),
         patchTrade: (id, patch) => set((s) => (s.trade?.id === id ? { trade: { ...s.trade, ...patch } } : {})),
         setSocial: (social) => set({ social }),
+        setAct: (act) => set({ act }),
         patchSocial: (id, patch) => set((s) => (s.social?.id === id ? { social: { ...s.social, ...patch } } : {})),
         answerChoice: (index) => get().combat?.choice?.resolve(index),
         chooseEscape: () => get().combat?.choice?.escape(),

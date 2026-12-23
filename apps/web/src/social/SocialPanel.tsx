@@ -1,7 +1,9 @@
-import { fightPreview, type Meeting } from '@cg-game/engine'
+import { canInvite, canPresent, fightPreview, type Meeting } from '@cg-game/engine'
+import { useState } from 'react'
 import { useGameStore, type SocialUi } from '../game/store'
 import { AiLoading } from '../shell/AiLoading'
-import { socialBetray, socialDecide, socialHelp, socialInvite, socialLeave, socialPart, socialPick, socialWatch } from './flow'
+import { socialBetray, socialDecide, socialHelp, socialInvite, socialLeave, socialPart, socialPick, socialPresent, socialWatch } from './flow'
+import { PresentPicker } from './PresentPicker'
 
 const WRAP =
   'shrink-0 border-t border-line bg-paper-2 pt-3 pr-[max(1rem,env(safe-area-inset-right))] pb-3 pl-[max(1rem,env(safe-area-inset-left))] md:pb-[max(0.75rem,env(safe-area-inset-bottom))]'
@@ -105,16 +107,36 @@ function FateView({ social, meeting }: { social: SocialUi; meeting: Meeting }) {
   )
 }
 
-/** 熟人相遇收场：邀其同行，或就此别过 */
+/** 熟人相遇收场：邀其同行、赠礼，或就此别过 */
 function InviteView({ social, meeting }: { social: SocialUi; meeting: Meeting }) {
   const busy = social.busy !== null
+  const invitable = useGameStore((s) => canInvite(s.game, meeting.person.id))
+  const presentable = useGameStore((s) => canPresent(s.game, meeting.person.id))
+  const [picking, setPicking] = useState(false)
   return (
     <div className="flex flex-col gap-2">
-      <p className="m-0 text-sm text-ink">要邀{meeting.person.name}结伴同行吗？</p>
+      <p className="m-0 text-sm text-ink">{invitable ? `要邀${meeting.person.name}结伴同行吗？` : '临别之际，可还有什么要做？'}</p>
+      {picking && presentable && (
+        <PresentPicker
+          disabled={busy}
+          onGive={(itemId) => {
+            setPicking(false)
+            socialPresent(itemId)
+          }}
+          onCancel={() => setPicking(false)}
+        />
+      )}
       <div className="flex gap-2">
-        <button type="button" className={`${BTN_PRIMARY} flex-1`} disabled={busy} onClick={socialInvite} data-testid="social-invite">
-          邀其同行
-        </button>
+        {invitable && (
+          <button type="button" className={`${BTN_PRIMARY} flex-1`} disabled={busy} onClick={socialInvite} data-testid="social-invite">
+            邀其同行
+          </button>
+        )}
+        {presentable && !picking && (
+          <button type="button" className={`${BTN} flex-1`} disabled={busy} onClick={() => setPicking(true)} data-testid="social-present">
+            赠礼
+          </button>
+        )}
         <button type="button" className={`${BTN} flex-1`} disabled={busy} onClick={socialPart} data-testid="social-part">
           就此别过
         </button>
@@ -144,7 +166,7 @@ export function SocialPanel() {
             ) : view.kind === 'fate' ? (
               <FateView social={social} meeting={meeting} />
             ) : view.kind === 'invite' ? (
-              <InviteView social={social} meeting={meeting} />
+              <InviteView key={social.id} social={social} meeting={meeting} />
             ) : null}
           </>
         )}

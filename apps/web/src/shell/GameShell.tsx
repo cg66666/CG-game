@@ -1,5 +1,6 @@
 import { isMarketHere } from '@cg-game/engine'
 import { useEffect, useState } from 'react'
+import { acceptAct, declineAct, submitAct } from '../act/flow'
 import { CombatPanel } from '../combat/CombatPanel'
 import { useGameStore } from '../game/store'
 import { useAiActivity } from '../llm'
@@ -14,7 +15,6 @@ import { TradePanel } from '../trade/TradePanel'
 import { ActionBar } from './ActionBar'
 import { foregroundCall } from './aiActivity'
 import { AiLoading } from './AiLoading'
-import { demoActions, VISIT_MARKET, WANDER_LOCAL } from './demo'
 import { MobileTabBar, PLAY_TAB } from './MobileTabBar'
 import { NarrativeView } from './NarrativeView'
 import { EmptySlot, PanelSlot, PanelView } from './PanelSlot'
@@ -29,9 +29,16 @@ const GRID: Record<Layout, string> = {
 
 const ASIDE = 'min-h-0 overflow-y-auto overscroll-contain bg-paper-2/60'
 
+/** 行动区按钮：在主角所在的乡野里游历 */
+const WANDER_LOCAL = '游历本地'
+/** 主角站在市集时才出现 */
+const VISIT_MARKET = '逛市集'
+
 export function GameShell() {
   const entries = useGameStore((s) => s.entries)
-  const sendAction = useGameStore((s) => s.sendAction)
+  // 自由行动：正在推演（游历中写机缘时也一样）就置灰输入框；听出是现有功能时给一条提议
+  const actBusy = useGameStore((s) => (s.act?.busy ?? false) || s.wanderBusy)
+  const proposal = useGameStore((s) => s.act?.proposal?.text ?? null)
   const combatPhase = useGameStore((s) => s.combat?.phase ?? null)
   const inCombat = combatPhase !== null
   const hasPendingEvent = useGameStore((s) => s.pendingEvent !== null)
@@ -42,11 +49,11 @@ export function GameShell() {
   const aiCall = foregroundCall(useAiActivity())
   // 主角站在市集时，行动区多一个「逛市集」
   const inMarket = useGameStore((s) => isMarketHere(s.game))
-  const actions = inMarket ? demoActions.flatMap((a) => (a === WANDER_LOCAL ? [a, VISIT_MARKET] : [a])) : demoActions
-  // 「游历本地」「逛市集」走各自的流程，其余文字仍是占位
-  const send = (text: string) => {
-    if (text === VISIT_MARKET && inMarket) return void visitMarket()
-    if (text !== WANDER_LOCAL) return sendAction(text)
+  const actions = inMarket ? [WANDER_LOCAL, VISIT_MARKET] : [WANDER_LOCAL]
+  const act = (action: string) => {
+    // 改去做别的事，没点的提议作废
+    declineAct()
+    if (action === VISIT_MARKET) return void visitMarket()
     const id = localRegionId(useGameStore.getState().game)
     if (id) void wanderIn(id)
   }
@@ -94,7 +101,15 @@ export function GameShell() {
                     </div>
                   </div>
                 )}
-                <ActionBar actions={actions} onSubmit={send} />
+                <ActionBar
+                  actions={actions}
+                  onAction={act}
+                  onSubmit={(text) => void submitAct(text)}
+                  busy={actBusy}
+                  proposal={proposal}
+                  onAccept={() => void acceptAct()}
+                  onDecline={declineAct}
+                />
               </>
             )}
           </main>

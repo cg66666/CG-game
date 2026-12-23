@@ -4,7 +4,6 @@ import { z } from 'zod'
 import type { ActionResult, GameState } from '../../game'
 import { nextRandom } from '../../random'
 import type { BattlePlan } from '../combat'
-import type { ENEMY_KINDS } from '../combat/data'
 import type { Enemy } from '../combat/schemas'
 import { placePromptText } from '../map'
 import { CURRENCY_NAMES, formatRealm, getRealm, type RealmState } from '../realm'
@@ -16,13 +15,10 @@ import { currencyOf, formatPrice, receive, sig3Big, wealthLiang } from './money'
 
 export const RANSOM: {
   chance: number
-  kinds: readonly (typeof ENEMY_KINDS)[number][]
   share: readonly [number, number]
 } = {
-  /** 得胜后对方出钱买命的概率（作者定） */
+  /** 得胜后对方出钱买命的概率（作者定）；只有修士（plan.human）会【草稿】 */
   chance: 0.2,
-  /** 会出钱买命的敌人种类：只有修士【草稿】 */
-  kinds: ['魔修', '散修', '剑修', '体修', '阵法师'] satisfies (typeof ENEMY_KINDS)[number][],
   /** 赎金占「平均身家 × 身家档位倍数」的比例区间【草稿】 */
   share: [0.2, 0.4],
 }
@@ -78,11 +74,11 @@ export const OFFLINE_RANSOM_TEXTS: readonly RansomText[] = [
 ]
 
 /**
- * 得胜后掷一次对方要不要出钱买命。敌人种类不对直接返回 null，不消耗随机数；
- * force（开发模式）不看种类和概率。赎金 = 敌人大境界的平均身家 × 身家档位倍数 × 20%–40%，取 3 位有效数字，至少 1 两。
+ * 得胜后掷一次对方要不要出钱买命。对手不是修士直接返回 null，不消耗随机数；
+ * force（开发模式）不看是不是人、也不看概率。赎金 = 敌人大境界的平均身家 × 身家档位倍数 × 20%–40%，取 3 位有效数字，至少 1 两。
  */
 export function rollRansom(game: GameState, plan: BattlePlan, force = false): { game: GameState; offer: RansomOffer | null } {
-  if (!force && !(RANSOM.kinds as readonly string[]).includes(plan.kind)) return { game, offer: null }
+  if (!force && plan.human !== true) return { game, offer: null }
   const [c, r1] = nextRandom(game.rng)
   if (!force && c >= RANSOM.chance) return { game: { ...game, rng: r1 }, offer: null }
 
@@ -104,6 +100,30 @@ export function rollRansom(game: GameState, plan: BattlePlan, force = false): { 
       text: { ...text },
       source: 'offline',
     },
+  }
+}
+
+// ---- 搜得钱财 ----
+
+/** 没收赎金放人时，从修士身上搜得的钱占「平均身家 × 身家档位倍数」的比例区间【草稿】 */
+export const SPOILS: { share: readonly [number, number] } = { share: [0.05, 0.15] }
+
+/**
+ * 得胜且没有收赎金放人：对手是修士就从他身上搜得钱财，进钱包。异类没有钱：原样返回、不消耗随机数。
+ * 金额 = 敌人大境界的平均身家 × 身家档位倍数 × 5%–15%，取 3 位有效数字，至少 1 两。
+ */
+export function settleSpoils(game: GameState, plan: BattlePlan, enemyName: string): ActionResult {
+  if (plan.human !== true) return { game, events: [] }
+  const realmId = plan.enemyRealm.realmId
+  const [tier, r1] = rollWealthTier(game.rng)
+  const [v, rng] = nextRandom(r1)
+  const [lo, hi] = SPOILS.share
+  const raw = sig3Big(wealthLiang(realmId, wealthFactorOf(tier) * (lo + (hi - lo) * v)))
+  const amount = raw > 0n ? raw : 1n
+  const currency = currencyOf(realmId)
+  return {
+    game: { ...game, rng, wallet: receive(game.wallet, amount, currency) },
+    events: [{ kind: 'system', text: `结算：从${enemyName}身上搜得 ${formatPrice(amount, currency)}` }],
   }
 }
 

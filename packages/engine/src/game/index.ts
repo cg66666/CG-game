@@ -12,6 +12,7 @@ import {
 } from './items'
 import { rollPassives, trainTechniques, type Technique, type Triggered } from './techniques'
 import { emptyRecent, upgradeRecent, type RecentState } from './recent'
+import { advanceLuck, gainLuck } from './luck'
 import { LUCK } from '../modules/realm/attributes'
 import { initialWallet, isWallet, type Wallet } from '../modules/trade/money'
 import { validMarket, type MarketVisit } from '../modules/trade/market-state'
@@ -43,6 +44,7 @@ export * from './attributes'
 export * from './loot'
 export * from './techniques'
 export * from './recent'
+export * from './luck'
 
 export interface GameState {
   version: 1
@@ -271,6 +273,14 @@ export function spendTime(game: GameState, years: number, events: GameEvent[]): 
   return { game: elapse(game, actual, events), years: actual }
 }
 
+/** 修为精进加运（见 advanceLuck）：实际加了才追加一条「境界精进」事件。返回加运后的状态 */
+function luckFromAdvance(game: GameState, before: RealmState, after: RealmState, events: GameEvent[]): GameState {
+  const r = gainLuck(game, advanceLuck(before, after))
+  if (r.gained <= 0) return game
+  events.push({ kind: 'system', text: `境界精进，运 +${fmt(r.gained)}` })
+  return r.game
+}
+
 /** 打坐若干年（正整数）。寿元、道境步时限、临破线（到线自动出关）都会截断实际年数。 */
 export function meditateYears(game: GameState, years: number): ActionResult {
   assertAlive(game)
@@ -316,8 +326,11 @@ export function meditateYears(game: GameState, years: number): ActionResult {
     events.push({ kind: 'system', text: `闭关打坐 ${actual} 年，修为 +${fmt(m.gained)}${tail}` })
   }
 
+  // 打坐时小境界可能结算晋升：加运
+  const lucky = luckFromAdvance(g0, game.realm, m.state, events)
+
   // 挂载的功法逐年修炼（包括打坐速度为 0、只过时间的境界）；不影响上面算出的修为
-  const trained = trainTechniques({ ...g0, realm: m.state }, actual)
+  const trained = trainTechniques({ ...lucky, realm: m.state }, actual)
   events.push(...trained.events)
   const next = elapse(trained.game, actual, events)
   return { game: next, events }
@@ -342,6 +355,7 @@ export function breakthrough(game: GameState, options: { pillBonus?: number; rol
   if (result.outcome === 'success') {
     events.push({ kind: 'system', text: `突破成功，晋入 ${formatRealm(result.state)}` })
     if (isDao(result.state)) next = { ...next, daoStepStartYear: game.time.year }
+    next = luckFromAdvance(next, game.realm, result.state, events)
   } else if (result.outcome === 'dropped') {
     events.push({ kind: 'system', text: `突破失败，境界跌落至 ${formatRealm(result.state)}` })
   } else {
@@ -362,6 +376,7 @@ export function gainExternalExperience(game: GameState, amount: number, source: 
   if (r.stagesGained > 0) {
     events.push({ kind: 'system', text: `晋升 ${formatRealm(r.state)}` })
     if (isDao(r.state)) next = { ...next, daoStepStartYear: game.time.year }
+    next = luckFromAdvance(next, before, r.state, events)
   }
   if (realmPhase(r.state) === 'full') events.push({ kind: 'system', text: '修为圆满，可以尝试突破' })
   return { game: next, events }

@@ -138,7 +138,7 @@ describe('gainExternalExperience', () => {
     const { game, events } = gainExternalExperience(newGame('a'), 130, '历练')
     // 100 → 一境满晋二境，余 30
     expect(game.realm).toEqual({ realmId: 'lianti', stage: 1, cultivation: 30 })
-    expect(events.map((e) => e.text)).toEqual(['历练所得，修为 +130', '晋升 炼体二境'])
+    expect(events.map((e) => e.text)).toEqual(['历练所得，修为 +130', '晋升 炼体二境', '境界精进，运 +3'])
     expect(game.time.year).toBe(0)
   })
 

@@ -8,8 +8,9 @@ import { ModuleRegistry } from '../../registry'
 import {
   COMBAT,
   ELEMENTS,
-  ENEMY_KINDS,
   TERRAINS,
+  enemyKindText,
+  enemyRealmVars,
   applyBattleResult,
   bestOption,
   choiceSchema,
@@ -33,6 +34,9 @@ import {
   timeoutAnswer,
   type BattlePlan,
 } from '.'
+import { parsePrompt } from '../../prompts'
+import { socialPromptFingerprint } from '../social/sync'
+import enemyMd from './prompts/enemy.md?raw'
 
 const realmAt = (realmId: string, stage: number, cultivation = 0): RealmState => ({ realmId, stage, cultivation })
 
@@ -57,7 +61,6 @@ const freeChoice = { timed: false, timeLimitSeconds: null }
 
 describe('词库与配置', () => {
   it('词库数量够用', () => {
-    expect(ENEMY_KINDS.length).toBeGreaterThanOrEqual(10)
     expect(TERRAINS.length).toBeGreaterThanOrEqual(10)
     expect(ELEMENTS).toHaveLength(10)
   })
@@ -158,7 +161,7 @@ describe('planBattle', () => {
     const snap = JSON.stringify(g)
     for (let i = 0; i < 200; i++) {
       const { plan: p } = planBattle({ ...g, rng: i * 7919 + 1 })
-      expect(ENEMY_KINDS).toContain(p.kind)
+      expect(p.kind).toBe(p.human ? '修士' : '异类')
       expect(TERRAINS).toContain(p.terrain)
       expect(ELEMENTS).toContain(p.element)
       expect(p.choices.length).toBeLessThanOrEqual(2)
@@ -190,6 +193,41 @@ describe('planBattle', () => {
     }
     expect(counts[3]!).toBeLessThan(counts[2]!)
     expect(counts[2]!).toBeLessThan(counts[1]!)
+  })
+
+  it('修士的比例约等于 humanChance；指定 kind 就是人，随机数消耗不变', () => {
+    let g = newGame('human')
+    const n = 4000
+    let humans = 0
+    for (let i = 0; i < n; i++) {
+      const r = planBattle(g)
+      if (r.plan.human) humans++
+      const known = planBattle(g, { kind: '行商' })
+      expect(known.plan).toMatchObject({ kind: '行商', human: true })
+      expect(known.game.rng).toBe(r.game.rng)
+      g = r.game
+    }
+    expect(Math.abs(humans / n - COMBAT.humanChance)).toBeLessThan(0.025)
+  })
+
+  it('提示词的大类说明与敌人境界变量', () => {
+    expect(enemyKindText(plan({ kind: '修士', human: true }))).toContain('修士（人）')
+    expect(enemyKindText(plan({ kind: '异类', human: false }))).toContain('异类（不是人）')
+    expect(enemyKindText(plan({ kind: '散修', human: true }))).toBe('散修')
+    for (const realm of REALMS) {
+      const vars = enemyRealmVars(plan({ enemyRealm: realmAt(realm.id, 0) }))
+      expect(vars.enemyRealmDescription).toBe(realm.description)
+      expect(vars.mapLayer).toBeTruthy()
+      expect(vars.mapSpan).toBeTruthy()
+    }
+  })
+
+  it('enemy.md 的指纹与境界、地图层级数据一致', () => {
+    const now = socialPromptFingerprint()
+    expect(
+      parsePrompt(enemyMd).meta.synced,
+      `境界或地图层级数据改过了：请重读并按需改写 modules/combat/prompts/enemy.md，再把它的 synced 改成 "${now}"`,
+    ).toBe(now)
   })
 
   it('死亡后不能再出战', () => {

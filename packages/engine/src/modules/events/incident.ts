@@ -1,10 +1,11 @@
 // 机缘（奇遇的一种内容，非交互）：正式事件掷到奇遇、又抽到机缘时发生（见 events/encounter.ts）；不出事件卡，结果由代码定好、立即应用并扣运
-// （按收获不同扣不同的运），AI 只负责把它写成一段经历（前端流式）；收获是实物时，物品的名字和描述由 AI 先起好再放进行囊（见 finishItemIncident）。
+// （按收获不同扣不同的运；「转运」不扣反而加运），AI 只负责把它写成一段经历（前端流式）；收获是实物时，物品的名字和描述由 AI 先起好再放进行囊（见 finishItemIncident）。
 // 发生频率不看运（由两层表决定：奇遇 × 机缘的权重，见 data.ts 的 EVENT_TABLE），运为 0 时机缘不可用。
 import {
   describePendingItem,
   expToNextLevel,
   gainExternalExperience,
+  gainLuck,
   grantItem,
   gradeLabel,
   rollItemTraits,
@@ -27,7 +28,7 @@ import { INCIDENT_RESULTS, INCIDENTS, hasLuck, type IncidentResult } from './dat
 
 /** 一次机缘的记录 */
 export interface Incident {
-  /** 实际的结果（功法感悟在没有可感悟的功法时改成 exp） */
+  /** 实际的结果（功法感悟在没有可感悟的功法时、转运在运已满时改成 exp） */
   result: IncidentResult
   kind: 'good' | 'bad'
   /** 给 AI 的结果一句话，如「偶有所悟，修为小涨」；实物结果在物品起好名之前是占位，finishItemIncident 之后才是「拾得一件「名字」（种类）」 */
@@ -43,7 +44,7 @@ export interface Incident {
   placeCellId: string
   /** 发生时主角的境界状态文字 */
   playerRealm: string
-  /** 事件里的汇总文字（系统条目，末尾带「（运 −N）」），以及这件机缘连带产生的别的事件（晋升、坐化等）；实物结果在物品起好名之前是空的 */
+  /** 事件里的汇总文字（系统条目，扣了运时末尾带「（运 −N）」），以及这件机缘连带产生的别的事件（晋升、坐化等）；实物结果在物品起好名之前是空的 */
   events: GameEvent[]
   /** 这件事额外花掉的年数（只有「耽搁」，已经走公共时间推进）；游历把它算进游历年数 */
   spentYears: number
@@ -116,13 +117,14 @@ function rollItemGrade(realmId: string, rng: number): [string, boolean, number] 
   return up ? [up.id, true, next] : [realmId, false, next]
 }
 
-const withLuck = (text: string, cost: number) => `${text}（运 −${fmt(cost)}）`
+const withLuck = (text: string, cost: number) => (cost > 0 ? `${text}（运 −${fmt(cost)}）` : text)
 
 /**
  * 掷一次机缘（已经决定发生，不再掷频率）：
  * 1. 运为 0 或已坐化不可用，返回 incident: null（不掷骰）；
  * 2. 否则：按 INCIDENT_RESULTS 的占比（weight，全部结果一起抽，消耗一个随机数）定结果，立即应用数值，运按这种结果的 luckCost 扣（最低到 LUCK.min），
- *    返回事件记录（汇总事件文字末尾带「（运 −N）」）。
+ *    返回事件记录（扣了运时汇总事件文字末尾带「（运 −N）」）。
+ *    结果为「转运」时运加 INCIDENTS.luckGain（运已满就改成修为）；
  *    结果为「功法感悟」但没有挂载中、未圆满的功法时改成修为；结果为「实物」时只定好骨架放进 incident.pendingItem，物品还没进行囊、
  *    汇总事件也还没有——前端起好名后调 finishItemIncident。
  * 随机数全走 game.rng，可复现；已坐化的不触发。
@@ -141,6 +143,7 @@ export function rollIncident(
   const [v2, r2] = nextRandom(game.rng)
   let result = pickKey(incidentWeights(), v2)
   let g: GameState = { ...game, rng: r2 }
+  if (result === 'luck' && luck >= LUCK.max) result = 'exp' // 运已满，加不动：改成修为
 
   // 功法感悟：随机一部挂载中、未圆满的功法；没有就改成修为
   let techIdx = -1
@@ -168,6 +171,10 @@ export function rollIncident(
     g = r.game
     extra.push(...r.events.slice(1)) // 第一条是通用的「所得」，换成我们自己的汇总
     vars = { n: fmt(amount) }
+  } else if (result === 'luck') {
+    const r = gainLuck(g, INCIDENTS.luckGain)
+    g = r.game
+    vars = { n: fmt(r.gained) }
   } else if (result === 'breakthrough') {
     const total = Math.round((g.buffs.breakthroughBonus + INCIDENTS.breakthroughBonus) * 10_000) / 10_000
     g = { ...g, buffs: { ...g.buffs, breakthroughBonus: total } }
@@ -213,9 +220,10 @@ export function rollIncident(
     vars = { n: fmt(INCIDENTS.delayYears) }
   }
 
-  // 按收获不同扣不同的运：最低扣到 0
-  const cost = Math.min(luck, luckCostOf(result, higherGrade))
-  g = { ...g, luck: Math.max(LUCK.min, luck - cost) }
+  // 按收获不同扣不同的运：最低扣到 0。用此刻的运扣（机缘里可能刚因修为精进加过运）
+  const now = luckOf(g)
+  const cost = Math.min(now, luckCostOf(result, higherGrade))
+  g = { ...g, luck: Math.max(LUCK.min, now - cost) }
 
   // 发生地：游历时在这片乡野的地点里随机挑（尽量不重复），否则是主角当前所在的地点；描述按可见规则（去过才有）
   let placeCell: GeoCell | undefined = currentLocation(game)?.cell

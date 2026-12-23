@@ -381,7 +381,7 @@ describe('统一属性表 ATTRIBUTES', () => {
       expect(a.inPower).toBe(a.id !== 'luck')
     }
     expect(ATTRIBUTES.find((a) => a.id === 'power')).toMatchObject({ name: '战力', inPower: true })
-    expect(ATTRIBUTES.find((a) => a.id === 'luck')).toEqual({ id: 'luck', name: '运', inPower: false, desc: '遇机缘（奇遇的一种）会消耗' })
+    expect(ATTRIBUTES.find((a) => a.id === 'luck')).toEqual({ id: 'luck', name: '运', inPower: false, desc: '遇机缘消耗，晋升、转运可增' })
   })
 
   it('ATTRIBUTES 里每一项都能在 playerAttributes 的结果里找到（按表的顺序，一一对应）', () => {
@@ -396,7 +396,7 @@ describe('统一属性表 ATTRIBUTES', () => {
   })
 
   it('运的范围和初始值在表里；运不计入战力', () => {
-    expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50 })
+    expect(LUCK).toEqual({ min: 0, max: 100, startRange: [40, 60], neutral: 50, stageGain: 3, realmGain: 10 })
     expect(g.luck).toBeGreaterThanOrEqual(LUCK.startRange[0])
     expect(g.luck).toBeLessThanOrEqual(LUCK.startRange[1])
     expect(playerAttributes({ ...g, luck: 0 }).total).toBe(playerAttributes({ ...g, luck: 100 }).total)
