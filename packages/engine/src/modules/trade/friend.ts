@@ -1,6 +1,6 @@
 // 熟人买卖与置换（交际二期，规则见 docs/social.md「熟人买卖」），以及把被抢的行商变成人脉里的仇人。
 // 买、卖、讨价复用 index.ts 的交易逻辑（按 enc.friend 分支）；这里放熟人遭遇的生成、置换、提示词和离线文案。
-// 对 social 只引用类型（social/texts.ts 引用本模块，运行时引用会成环）。
+// 对 social 只引用类型和 favor.ts（social/texts.ts 引用本模块，运行时引用别的会成环；favor.ts 只依赖境界和数值）。
 // 本文件和 index.ts 互相引用：index.ts 的值只能在函数里用，不能在顶层用。
 import { z } from 'zod'
 import { grantItem, type GameEvent, type GameState, type Item } from '../../game'
@@ -9,6 +9,7 @@ import { nextRandom } from '../../random'
 import { enemyRealmFor } from '../combat'
 import { originPromptText, placePromptText } from '../map'
 import { formatRealm, getRealm } from '../realm'
+import { effectiveFavor } from '../social/favor'
 import type { FoeSeed, Person } from '../social/types'
 import { ACQUAINTANCE_TRADE, judgeSwap, rollAcquaintancePayMode, type AcquaintancePayMode, type SwapVerdict } from './acquaintance'
 import { HAGGLE_SCRIPTS, bandOf, type EncounterLines } from './bands'
@@ -144,7 +145,7 @@ export function createFriendEncounter(game: GameState, person: Person, overrides
     sellTried: [],
     refusedBuy: [],
     refusedSell: [],
-    friend: { personId: person.id, favor: person.favor, payMode, swapTries: {} },
+    friend: { personId: person.id, favor: effectiveFavor(game, person), payMode, swapTries: {} },
     text: {
       nick: person.name,
       look: person.look,

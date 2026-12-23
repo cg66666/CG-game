@@ -30,6 +30,7 @@ import {
 } from '../realm'
 import { companionAllies } from './companions'
 import { SOCIAL } from './data'
+import { effectiveFavor } from './favor'
 import { catchUpPerson, currentHome, leaveParty, meetAgain, rollBornYear, rollTalent } from './people'
 import { offlineMeetingText } from './texts'
 import type { AcquaintanceKind, MeetRating, Meeting, Person, StrangerKind } from './types'
@@ -126,6 +127,8 @@ export function createMeeting(game: GameState, event: SocialEvent): { game: Game
       kind,
       person,
       playerRealmId,
+      favor: effectiveFavor(game, person),
+      ...(event.sought ? { sought: true as const } : {}),
       reunion: { years: game.time.year - person.seen.year, realmBefore: person.seen.realm, realmNow: person.realm },
     }
     let r = r1
@@ -154,7 +157,7 @@ export function createMeeting(game: GameState, event: SocialEvent): { game: Game
 
   const kind = (event.path[1] ?? 'pass') as StrangerKind
   let [person, r] = rollStranger(game)
-  const base: Omit<Meeting, 'text' | 'source'> = { kind, person, playerRealmId }
+  const base: Omit<Meeting, 'text' | 'source'> = { kind, person, playerRealmId, favor: 0 }
   if (kind === 'fight') [base.fight, r] = rollFight(r, person)
   const filled = offlineMeetingText(base, r)
   return { game: { ...game, rng: filled.rng }, meeting: { ...base, person: filled.person, text: filled.text, source: 'offline' } }
@@ -213,7 +216,7 @@ export function settleReunion(game: GameState, m: Meeting): ActionResult {
   if (!found) return { game, events: [] }
   return {
     game: meetAgain(game, found.id, { favor: SOCIAL.favorReunion, deed: m.text.change || '与你叙了叙旧' }),
-    events: [say(found.favor < 0 ? `你与${found.name}又打了个照面` : `你与${found.name}叙了一番旧`)],
+    events: [say(m.favor < 0 ? `你与${found.name}又打了个照面` : `你与${found.name}叙了一番旧`)],
   }
 }
 
@@ -255,7 +258,7 @@ export function settleWatch(game: GameState, m: Meeting): ActionResult {
   const found = known(game, m)
   if (!found) return { game, events: [] }
   const { watchWin, watchDeath } = fightOf(m)
-  const g = meetAgain(game, found.id, { favor: SOCIAL.clashFavor.watch[clashTier(found.favor)], deed: '与人交手，你在一旁没有出手' })
+  const g = meetAgain(game, found.id, { favor: SOCIAL.clashFavor.watch[clashTier(m.favor)], deed: '与人交手，你在一旁没有出手' })
   if (watchWin || !watchDeath) return { game: g, events: [] }
   return { game: markDead(g, found.id, '与人交手时战死'), events: [say(`你亲眼看着${found.name}倒在对手手下`)] }
 }
@@ -372,7 +375,7 @@ export function settleHelp(game: GameState, m: Meeting, outcome: BattleOutcome):
   const found = known(game, m)
   if (!found) return { game, events: [] }
   return {
-    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.help[clashTier(found.favor)], deed }),
+    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.help[clashTier(m.favor)], deed }),
     events: [say(won ? `你与${found.name}并肩退敌` : `你与${found.name}各自脱身`)],
   }
 }
@@ -393,7 +396,7 @@ export function settleBetray(game: GameState, m: Meeting, outcome: BattleOutcome
     return { game: markDead(g, found.id, '被你斩杀'), events: [say(`${found.name}死在你手下`)] }
   }
   return {
-    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.betray[clashTier(found.favor)], deed }),
+    game: meetAgain(game, found.id, { favor: SOCIAL.clashFavor.betray[clashTier(m.favor)], deed }),
     events: [say(`${found.name}记下了这笔账`)],
   }
 }

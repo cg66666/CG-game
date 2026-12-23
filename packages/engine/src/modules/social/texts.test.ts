@@ -52,6 +52,7 @@ function meeting(kind: MeetingKind, female: boolean, realmId = 'lianti', opts: O
     kind,
     person: p,
     playerRealmId: 'lianti',
+    favor: isKnown ? opts.favor ?? 5 : 0,
     ...(kind === 'fight' || kind === 'clash'
       ? { fight: { foeRealm: p.realm, watchWin: opts.watchWin ?? true, ...(kind === 'clash' ? { watchDeath: opts.watchDeath ?? false } : {}) } }
       : {}),
@@ -283,8 +284,31 @@ describe('提示词', () => {
   })
 
   it('态度描述各段都不含数字', () => {
-    const all = [-500, -50, -20, 0, 9, 10, 40, 100, 9999].map(attitudeText)
+    const all = [-500, -50, -20, 0, 9, 10, 40, 100, 9999].map((f) => attitudeText(f))
     for (const t of all) expect(t).not.toMatch(/[0-9０-９%％]/)
     expect(new Set(all).size).toBe(6)
+  })
+
+  it('本来有旧怨、被修为压下去的单独描述', () => {
+    const awed = '与你有过旧怨，如今慑于你的修为才收起敌意，言语恭敬而小心'
+    expect(attitudeText(60, -80)).toBe(awed)
+    expect(attitudeText(0, -1)).toBe(awed)
+    expect(attitudeText(-1, -80)).toBe(attitudeText(-1))
+    expect(attitudeText(60, 0)).toBe(attitudeText(60))
+    // 提示词里 attitude 用相遇时的有效好感和本来的好感
+    const m = offline({ ...meeting('reunion', false, 'riyue', { favor: -80 }), favor: 60 }, 3)
+    expect(meetingPromptVars(game, m).attitude).toBe(awed)
+    expect(m.text.narration).not.toContain('结怨')
+  })
+
+  it('寻访来的：本场要写什么前面加一句', () => {
+    const note = '这次不是偶遇'
+    for (const kind of KNOWN.filter((k) => k !== 'trade')) {
+      const plain = offline(meeting(kind, false, 'riyue'), 5)
+      expect(meetingPromptVars(game, plain).fields, kind).not.toContain(note)
+      const fields = meetingPromptVars(game, { ...plain, sought: true }).fields!
+      expect(fields.startsWith(note), kind).toBe(true)
+      expect(fields, kind).toContain(meetingPromptVars(game, plain).fields)
+    }
   })
 })

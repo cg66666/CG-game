@@ -73,6 +73,8 @@ export interface SocialEvent extends TravelEventBase {
   personId?: string
   /** 绕道要扣的运（只有仇人挑衅有），绕道时调 avoidSocialEvent */
   avoidLuckCost?: number
+  /** 主角寻访来的（不是偶遇），见 modules/social/seek.ts */
+  sought?: true
 }
 
 /** 其余模块的事件（任务、宗门、交易）：只带路径和预兆文字，内容由前端按路径接入（交易）或占位 */

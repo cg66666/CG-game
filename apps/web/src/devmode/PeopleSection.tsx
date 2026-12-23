@@ -1,7 +1,7 @@
 // 人脉：看玩家看不到的部分（真实境界、天资、好感、生死），可改好感、设为 / 取消同行、设为已死、删除。
 // 「设为同行」直接写数据，不看好感，名额满了置灰。四档和熟人各内容的强制走「游历事件」一节的「强制内容」。
 import { useState } from 'react'
-import { SOCIAL, formatRealm, patchPerson, personAge, removePerson, type Person, type Talent } from '@cg-game/engine'
+import { SOCIAL, canSeek, effectiveFavor, formatRealm, patchPerson, personAge, removePerson, type GameState, type Person, type Talent } from '@cg-game/engine'
 import { formatNumber } from '../game/format'
 import { btnCls, inputCls } from '../ui'
 import { Notice, Section, parseNum, readGame, useGame, writeGame } from './common'
@@ -10,7 +10,9 @@ const TALENT_LABELS: Record<Talent, string> = { 0: '平庸', 1: '寻常', 2: '�
 
 type Result = { ok: boolean; text: string } | null
 
-function PersonRow({ person, year, full, report }: { person: Person; year: number; full: boolean; report: (r: Result) => void }) {
+function PersonRow({ person, game, full, report }: { person: Person; game: GameState; full: boolean; report: (r: Result) => void }) {
+  const year = game.time.year
+  const effective = effectiveFavor(game, person)
   /** null 表示没在改，输入框显示当前值 */
   const [draft, setDraft] = useState<string | null>(null)
   const dead = person.death
@@ -51,12 +53,14 @@ function PersonRow({ person, year, full, report }: { person: Person; year: numbe
         {formatRealm(person.realm)}（推演到第 {formatNumber(person.updatedYear)} 年）· 天资{TALENT_LABELS[person.talent]} · {formatNumber(personAge(person, dead?.year ?? year))} 岁 ·{' '}
         {dead ? `已死（第 ${formatNumber(dead.year)} 年，${dead.reason}；${person.deathKnown ? '已听说' : '未听说'}）` : '在世'}
         {person.companionSince !== undefined && ` · 同行中（第 ${formatNumber(person.companionSince)} 年起）`}
+        {canSeek(game, person) && ' · 已遇不到，只能寻访'}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1 text-ink-soft">
           好感
           <input className={`${inputCls} w-20`} type="number" value={draft ?? String(person.favor)} onChange={(e) => setDraft(e.target.value)} />
         </label>
+        {effective !== person.favor && <span className="text-ink-soft">按修为算 {effective}</span>}
         <button type="button" className={btnCls} aria-label={`改 ${person.name} 的好感`} onClick={saveFavor}>
           改
         </button>
@@ -94,7 +98,7 @@ export function PeopleSection() {
       {people.length > 0 && (
         <ul className="m-0 flex max-h-96 list-none flex-col overflow-y-auto pl-0">
           {people.map((p) => (
-            <PersonRow key={p.id} person={p} year={game.time.year} full={companions >= SOCIAL.companionMax} report={setResult} />
+            <PersonRow key={p.id} person={p} game={game} full={companions >= SOCIAL.companionMax} report={setResult} />
           ))}
         </ul>
       )}

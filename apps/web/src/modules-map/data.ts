@@ -160,7 +160,7 @@ export const NODES: ModuleNode[] = [
     name: '交际',
     layer: 'event',
     status: 'done',
-    desc: '生人相遇四档（抉择 / 擦肩 / 点头 / 正与人交战）；熟人叙旧、论道、赠与、买卖与置换、交战、仇人挑衅与偷袭；邀人同行、死讯、人脉面板，好感隐藏。',
+    desc: '生人相遇四档（抉择 / 擦肩 / 点头 / 正与人交战）；熟人叙旧、论道、赠与、买卖与置换、交战、仇人挑衅与偷袭；邀人同行、死讯、人脉面板，好感隐藏；修为高过对方时好感加成，遇不到的人可花时间寻访。',
     engine: 'modules/social/',
     web: 'social/、panels/PeoplePanel.tsx、events/social.ts',
     path: ['social'],

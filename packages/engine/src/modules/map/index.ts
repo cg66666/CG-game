@@ -122,6 +122,30 @@ export function travelEstimate(game: GameState, cellId: string): TravelEstimateI
 const fmtNum = (n: number) => n.toLocaleString('zh-CN', { maximumFractionDigits: 0 })
 
 /**
+ * 在路上度过若干年（赶路和寻访共用）：按寿元截断，打坐一半的效率得保底经验（最多到临破线，不触发打坐实物），
+ * 挂载的功法照常修炼，时间推进时检查寿元耗尽和道境步时。事件按发生顺序追加进 events，返回新状态。
+ */
+export function journey(game: GameState, years: number, events: GameEvent[]): GameState {
+  const actual = clampYears(game, years)
+  const speed = REALM_NUMBERS[game.realm.realmId]?.meditationPerYear ?? 0
+  const m = meditate(game.realm, actual * TRAVEL_EVENTS.meditationRatio)
+  const realmBefore = game.realm.realmId
+  // 挂载的功法按路程年数逐年修炼（不影响上面算出的保底经验）；事件放在游历所得之后
+  const trained = trainTechniques({ ...game, realm: m.state }, actual)
+  const next = elapse(trained.game, actual, events)
+  // 走到一半坐化或道境身死回档了就不再记游历所得
+  if (next.status === 'alive' && next.realm.realmId === realmBefore && speed > 0 && actual > 0) {
+    if (m.gained > 0) {
+      events.push({ kind: 'system', text: `一路游历，修为 +${fmtNum(m.gained)}${realmPhase(m.state) === 'verge' ? '，已至临破' : ''}` })
+    } else {
+      events.push({ kind: 'system', text: '游历见闻虽多，修为已至临破，未能再进' })
+    }
+  }
+  events.push(...trained.events)
+  return next
+}
+
+/**
  * 移动到任意一个最低一级的地点（不是当前所在的）。
  * 路程要花时间（按距离算：年数 = max(1, round(距离 / 平均格间距 × 每格年数))，走公共时间推进，路上照样检查寿元耗尽和道境步时），
  * 并按打坐一半的效率得到保底经验（最多到临破线，不触发打坐实物）。坐化后调用方不应再掷途中事件。
@@ -134,25 +158,9 @@ export function travelTo(game: GameState, cellId: string): ActionResult {
 
   const info = travelEstimate(game, cellId)
   const events: GameEvent[] = [{ kind: 'narration', text: `你动身前往${target.name}，路途约 ${fmtNum(info.years)} 年` }]
-  const years = clampYears(game, info.years)
-  const speed = REALM_NUMBERS[game.realm.realmId]?.meditationPerYear ?? 0
-  const m = meditate(game.realm, years * TRAVEL_EVENTS.meditationRatio)
-  const realmBefore = game.realm.realmId
   // 走到哪里，哪里（和它所在的各级区域）就算去过
-  const moved: GameState = { ...game, realm: m.state, map: markVisited({ ...game.map, locationCellId: cellId }, geo, cellId) }
-  // 挂载的功法按路程年数逐年修炼（不影响上面算出的保底经验）；事件放在游历所得之后
-  const trained = trainTechniques(moved, years)
-  const next = elapse(trained.game, years, events)
-  // 走到一半坐化或道境身死回档了就不再记游历所得
-  if (next.status === 'alive' && next.realm.realmId === realmBefore && speed > 0 && years > 0) {
-    if (m.gained > 0) {
-      events.push({ kind: 'system', text: `一路游历，修为 +${fmtNum(m.gained)}${realmPhase(m.state) === 'verge' ? '，已至临破' : ''}` })
-    } else {
-      events.push({ kind: 'system', text: '游历见闻虽多，修为已至临破，未能再进' })
-    }
-  }
-  events.push(...trained.events)
-  return { game: next, events }
+  const moved: GameState = { ...game, map: markVisited({ ...game.map, locationCellId: cellId }, geo, cellId) }
+  return { game: journey(moved, info.years, events), events }
 }
 
 /** 旧存档的地图校验：结构对、能还原成树且当前位置是最低一级的格子才保留（旧版的平铺结构过不了校验，会被丢掉重建） */

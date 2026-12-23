@@ -1,4 +1,4 @@
-// 交际模块：人脉、生人相遇四档、熟人相遇七种内容、同行、死讯。规则与接口约定见 docs/social.md。
+// 交际模块：人脉、生人相遇四档、熟人相遇七种内容、同行、修为差好感、寻访、死讯。规则与接口约定见 docs/social.md。
 import { defineModule } from '../../module'
 
 export type * from './types'
@@ -6,6 +6,8 @@ export * from './data'
 export * from './state'
 export * from './people'
 export * from './companions'
+export * from './favor'
+export * from './seek'
 export * from './events'
 export * from './meeting'
 export * from './texts'

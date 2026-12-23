@@ -151,6 +151,10 @@ export interface Meeting {
   person: Person
   /** 这次相遇时主角的大境界 */
   playerRealmId: string
+  /** 这次相遇时的有效好感（见 favor.ts），生人为 0；分档以它为准，之后战斗改了主角境界也不变 */
+  favor: number
+  /** 主角寻访来的（不是偶遇） */
+  sought?: true
   text: MeetingText
   source: 'ai' | 'offline'
   /** kind = 'fight' 或 'clash' 才有 */

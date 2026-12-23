@@ -82,7 +82,7 @@ flowchart TD
 | 游历事件 | 历险（奇遇：寻宝 / 探险 / 天灾） | `EVENT_TABLE.encounter` 的内容表 | `events/encounter.ts`、`events/placeholder.ts` | 占位 |
 | 游历事件 | 任务 | `EVENT_TABLE.quest` | `events/quest.ts` | 占位 |
 | 游历事件 | 宗门 | `EVENT_TABLE.sect` | `events/sect.ts` | 占位 |
-| 游历事件 | 交际 | `modules/social/`（规则见 `docs/social.md`） | `social/`、`panels/PeoplePanel.tsx`、`events/social.ts` | 已实现（一、二期） |
+| 游历事件 | 交际 | `modules/social/`（规则见 `docs/social.md`） | `social/`、`panels/PeoplePanel.tsx`、`events/social.ts` | 已实现（一至三期） |
 | 游历事件 | 交易一期 | `modules/trade/` | `trade/`、`events/trade.ts` | 已实现 |
 | 游历事件 | 熟人买卖 | `modules/trade/acquaintance.ts`（从交际进入） | `trade/`、`social/` | 已实现 |
 | 游历事件 | 市集（规则见 `docs/trade.md`） | `modules/trade/market.ts`、`market-state.ts` | `trade/flow.ts`、`trade/TradePanel.tsx` | 已实现 |
@@ -109,7 +109,7 @@ flowchart TD
 | 战斗 | 战力定胜率、修为奖惩（境界）；战利品（物品）；法宝和被动功法触发；养伤花时间（时间）；逃跑扣运 |
 | 交易一期 | 钱包（货币）；买卖与估值（物品）；抢夺、劫匪走战斗 |
 | 交易二期 | 钱包（货币）；买卖与寄拍（物品）；截杀走战斗（战斗）；赎命成仇人（交际）；市集位置（地图） |
-| 交际 | 相助 / 落井下石 / 挑衅 / 偷袭走战斗，同行者并肩作战（战斗）；结识靠被动功法与实物提档（物品、功法）；论道得修为、绕开挑衅扣运（境界）；赠与（物品）；买卖与置换（交易、货币）；人脉按年补算（境界、时间），绑定地域（地图）。反向：被抢后放走的行商成仇人（交易） |
+| 交际 | 相助 / 落井下石 / 挑衅 / 偷袭走战斗，同行者并肩作战（战斗）；结识靠被动功法与实物提档（物品、功法）；论道得修为、绕开挑衅扣运（境界）；赠与（物品）；买卖与置换（交易、货币）；只在遇到、寻访或同行时按年补算（境界、时间）；修为高过对方时好感加成（境界）；寻访花时间（时间）；绑定地域（地图）。反向：被抢后放走的行商成仇人（交易） |
 | 境界 | 寿元（时间）；眼界决定可见地图层级（地图） |
 | 物品 / 功法 | 属性加成计入战力（境界） |
 | 身家（境界 wealth） | 物品估值、行商身家、抢夺所得、熟人买卖都按它现算，改了联动；初始钱包只在创建时写入一次 |

@@ -17,6 +17,7 @@ import {
   checkSwap,
   createEncounter,
   createFriendEncounter,
+  effectiveFavor,
   encounterOpponent,
   encounterPromptVars,
   encounterTextSchemaFor,
@@ -239,7 +240,7 @@ export async function runFriendTrade(personId: string): Promise<{ traded: boolea
   st.setTrade({ id, encounter: null, view: { kind: 'shop' }, busy: `${person.name}取出几样东西，正在生成……` })
   const ended = waitTradeEnd(id)
 
-  const written = await writeFriend(created.game, created.encounter, attitudeText(person.favor))
+  const written = await writeFriend(created.game, created.encounter, attitudeText(effectiveFavor(created.game, person), person.favor))
   if (isCurrent(id)) {
     const enc = written.encounter
     store().setGame(rememberEncounter(store().game, enc))

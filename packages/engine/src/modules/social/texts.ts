@@ -78,7 +78,7 @@ export function offlineMeetingText(m: Omit<Meeting, 'text' | 'source'>, rng: num
       return done({ ...head, narration: fill(draw(GIFT_NARRATIONS).replaceAll('{item}', gift.name)), gift })
     }
     if (m.kind === 'clash') {
-      const c = OFFLINE_CLASHES[standingOf(m.person.favor)]
+      const c = OFFLINE_CLASHES[standingOf(m.favor)]
       const watch = m.fight?.watchWin ? c.lines.watch.win : m.fight?.watchDeath ? c.lines.watch.death : c.lines.watch.lose
       const { helpWin, helpFail, betray, betrayWin, betrayFail, kill, spare } = c.lines
       const raw = { helpWin, helpFail, watch, betray, betrayWin, betrayFail, kill, spare }
@@ -92,7 +92,7 @@ export function offlineMeetingText(m: Omit<Meeting, 'text' | 'source'>, rng: num
     }
     // 叙旧、买卖（买卖只要一段普通重逢，不写变化）
     const progressed = m.reunion && realmAdvance(m.reunion.realmBefore, m.reunion.realmNow) > 0 ? 'progressed' : 'same'
-    const side = m.person.favor >= 0 ? 'friendly' : 'hostile'
+    const side = m.favor >= 0 ? 'friendly' : 'hostile'
     const narration = fill(draw(REUNION_NARRATIONS[side][progressed]))
     if (m.kind !== 'reunion') return done({ ...head, narration })
     return done({ ...head, narration, change: fill(draw(REUNION_CHANGES[progressed])) })
@@ -397,8 +397,15 @@ export function meetingPromptFile(m: Meeting): 'stranger.md' | 'reunion.md' | 'c
   return m.kind === 'provoke' || m.kind === 'ambush' ? 'feud.md' : 'reunion.md'
 }
 
+const SOUGHT_NOTE = '这次不是偶遇：主角花了多年特意寻访，才找到对方，narration 要写出寻访所得的意味。'
+
 /** 熟人相遇时「本场要写什么」（拼进 reunion.md / clash.md / feud.md） */
 function knownFieldsText(game: GameState, m: Meeting): string {
+  const body = knownKindText(game, m)
+  return m.sought ? `${SOUGHT_NOTE}\n${body}` : body
+}
+
+function knownKindText(game: GameState, m: Meeting): string {
   const ta = pronounOf(m.person.female)
   if (m.kind === 'discuss') {
     return '这次是论道：写 scene、mood、narration。narration 写两人坐而论道、主角有所感悟，不写具体招式功法的传授。不写 change、gift；不让对方当场赠送或动手。'
@@ -412,7 +419,7 @@ function knownFieldsText(game: GameState, m: Meeting): string {
     ].join('\n')
   }
   if (m.kind === 'clash') {
-    const standing = { friend: '你们是好友', plain: '你们交情平平', foe: '你们是仇人，对方见到你并不情愿' }[standingOf(m.person.favor)]
+    const standing = { friend: '你们是好友', plain: '你们交情平平', foe: '你们是仇人，对方见到你并不情愿' }[standingOf(m.favor)]
     const foe = m.fight ? `交手的另一方是${formatRealm(m.fight.foeRealm)}。` : ''
     const result = m.fight?.watchWin
       ? `${ta}打赢了，对手败走`
@@ -426,8 +433,12 @@ function knownFieldsText(game: GameState, m: Meeting): string {
   return '这次是叙旧：写 scene、mood、narration、change。narration 写认出彼此和叙旧；change 一句话写对方这些年身上的变化，要和境界变化一致（没有突破就不要写突破）。不写 gift；不让对方当场赠送或动手。'
 }
 
-/** 好感换成给提示词的态度描述（不含数字，不给玩家看） */
-export function attitudeText(favor: number): string {
+/**
+ * 好感换成给提示词的态度描述（不含数字，不给玩家看）。favor 是有效好感，baseFavor 是本来的好感：
+ * 本来有旧怨、只是慑于主角的修为才收起敌意的单独写。
+ */
+export function attitudeText(favor: number, baseFavor: number = favor): string {
+  if (baseFavor < 0 && favor >= 0) return '与你有过旧怨，如今慑于你的修为才收起敌意，言语恭敬而小心'
   if (favor <= -50) return '对你恨意很深，强压着怒气，随时可能翻脸'
   if (favor < 0) return '对你心存芥蒂，语气冷淡带刺'
   if (favor < 10) return '记得有你这么个人，客气而生疏'
@@ -525,7 +536,7 @@ export function meetingPromptVars(game: GameState, m: Meeting): Record<string, s
     personality: p.personality,
     look: p.look,
     abilities: p.abilities.join('、'),
-    attitude: attitudeText(p.favor),
+    attitude: attitudeText(m.favor, p.favor),
     years: yearsText(m.reunion?.years ?? 0),
     realmChange: realmChangeText(m.reunion?.realmBefore ?? p.seen.realm, otherRealm),
     deeds: p.deeds.map((d) => d.text).join('；') || '（没有）',

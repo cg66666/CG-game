@@ -16,6 +16,7 @@ import {
 } from '../realm'
 import { companionsOf } from './companions'
 import { SOCIAL } from './data'
+import { effectiveFavor } from './favor'
 import type { FoeSeed, Person, Talent } from './types'
 
 /** 某一年时这个人的年龄 */
@@ -99,12 +100,15 @@ export function catchUpPerson(p: Person, year: number, rng: number): [Person, nu
   return [{ ...p, realm, updatedYear: year }, r]
 }
 
-/** 把符合条件的活人推演到今年；没有这样的人或时间没走时原样返回（不消耗随机数） */
-function catchUpWhere(game: GameState, pick: (p: Person) => boolean): GameState {
+/**
+ * 只推演同行者（事件开头和游历收尾用，免得寿尽的人还在帮忙打架）；身故的仍带着 companionSince，由 finishJourney 告知。
+ * 没有同行者或时间没走时原样返回（不消耗随机数）。
+ */
+export function catchUpCompanions(game: GameState): GameState {
   let rng = game.rng
   let changed = false
   const next = game.social.people.map((p) => {
-    if (!pick(p)) return p
+    if (p.companionSince === undefined) return p
     const [q, r] = catchUpPerson(p, game.time.year, rng)
     rng = r
     if (q !== p) changed = true
@@ -112,12 +116,6 @@ function catchUpWhere(game: GameState, pick: (p: Person) => boolean): GameState 
   })
   return changed ? { ...game, rng, social: { ...game.social, people: next } } : game
 }
-
-/** 把人脉里所有活人推演到今年 */
-export const catchUpAll = (game: GameState): GameState => catchUpWhere(game, () => true)
-
-/** 只推演同行者（事件开头用，免得寿尽的人还在帮忙打架）；身故的仍带着 companionSince，由 finishJourney 告知 */
-export const catchUpCompanions = (game: GameState): GameState => catchUpWhere(game, (p) => p.companionSince !== undefined)
 
 /**
  * 绑定地域是否包含主角当前地点：从相遇地的各级区域里找一个地图上还在的，往上走到
@@ -134,21 +132,20 @@ export function personInReach(game: GameState, p: Person): boolean {
   return locationChain(game).some((c) => c.region.id === id)
 }
 
-/** 游历 / 赶路结束后调用：推演所有人，对已死未知、绑定地域包含当前地点的人掷死讯 */
+/** 游历 / 赶路结束后调用：对已死未知、绑定地域包含当前地点的人掷死讯。不推演任何人，没轮到推演的人不会死 */
 export function hearDeaths(game: GameState): ActionResult {
   if (game.status === 'dead' || game.social.people.length === 0) return { game, events: [] }
-  const g = catchUpAll(game)
   const events: GameEvent[] = []
-  let rng = g.rng
-  const people = g.social.people.map((p) => {
-    if (!p.death || p.deathKnown || !personInReach(g, p)) return p
+  let rng = game.rng
+  const people = game.social.people.map((p) => {
+    if (!p.death || p.deathKnown || !personInReach(game, p)) return p
     const [v, next] = nextRandom(rng)
     rng = next
     if (v >= SOCIAL.hearDeathChance) return p
     events.push({ kind: 'system', text: `听闻噩耗：${p.title ? `${p.title}` : ''}${p.name}已经不在人世` })
     return { ...p, deathKnown: true }
   })
-  return { game: rng === g.rng ? g : { ...g, rng, social: { ...g.social, people } }, events }
+  return { game: rng === game.rng ? game : { ...game, rng, social: { ...game.social, people } }, events }
 }
 
 export function removePerson(game: GameState, id: string): GameState {
@@ -248,7 +245,7 @@ const update = (game: GameState, id: string, fn: (p: Person) => Person): GameSta
 export function canInvite(game: GameState, id: string): boolean {
   const p = game.social.people.find((x) => x.id === id)
   if (!p || game.status === 'dead' || p.death || p.companionSince !== undefined) return false
-  return p.favor >= SOCIAL.companionFavor && companionsOf(game).length < SOCIAL.companionMax
+  return effectiveFavor(game, p) >= SOCIAL.companionFavor && companionsOf(game).length < SOCIAL.companionMax
 }
 
 /** 邀其同行（对方必定答应）；不满足条件时什么也不发生 */
@@ -274,11 +271,11 @@ export function leaveChance(favor: number): number {
 }
 
 /**
- * 游历 / 赶路收尾：推演所有人 → 同行者身故的告知并标已知 → 活着的更新最后一次见到的样子、掷是否离开 → 掷死讯。
+ * 游历 / 赶路 / 寻访收尾：推演同行者 → 同行者身故的告知并标已知 → 活着的更新最后一次见到的样子、掷是否离开 → 掷死讯。
  */
 export function finishJourney(game: GameState): ActionResult {
   if (game.status === 'dead' || game.social.people.length === 0) return { game, events: [] }
-  const g = catchUpAll(game)
+  const g = catchUpCompanions(game)
   const year = g.time.year
   const events: GameEvent[] = []
   let rng = g.rng
@@ -293,7 +290,7 @@ export function finishJourney(game: GameState): ActionResult {
     const [v, next] = nextRandom(rng)
     rng = next
     const here: Person = { ...p, seen: { year, realm: p.realm } }
-    if (v >= leaveChance(p.favor)) return here
+    if (v >= leaveChance(effectiveFavor(g, p))) return here
     events.push({ kind: 'system', text: `${p.name}向你辞行，独自去了` })
     return { ...leaveParty(here), deeds: [...p.deeds, { year, text: '同行一程后向你辞行' }].slice(-SOCIAL.deedLimit) }
   })

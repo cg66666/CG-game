@@ -16,6 +16,7 @@
 import type { GameState } from '../../game'
 import { LUCK } from '../realm'
 import { SOCIAL } from '../social/data'
+import { effectiveFavor, outOfReach } from '../social/favor'
 
 export const EVENT_TYPES = ['combat', 'encounter', 'quest', 'sect', 'trade', 'social'] as const
 
@@ -74,11 +75,11 @@ const placeholder = (name: string) => `（${name}模块尚未接入，此事暂�
 export const hasLuck = (game: Pick<GameState, 'status'> & Partial<Pick<GameState, 'luck'>>): boolean =>
   game.status !== 'dead' && (game.luck ?? LUCK.neutral) > 0
 
-/** 人脉里有没有符合好感条件、活着且不在同行的人（熟人内容的可用条件） */
+/** 人脉里有没有遇得到（活着、不在同行、不比主角低两个大境界）且有效好感符合条件的人（熟人内容的可用条件） */
 const knows =
   (favorOk: (favor: number) => boolean) =>
   (game: GameState): boolean =>
-    game.social.people.some((p) => !p.death && p.companionSince === undefined && favorOk(p.favor))
+    game.social.people.some((p) => !p.death && p.companionSince === undefined && !outOfReach(game, p) && favorOk(effectiveFavor(game, p)))
 
 /** 两层概率表【草稿，作者可改】。可变对象：单测里会临时加一项假内容，用完还原 */
 export const EVENT_TABLE: Record<EventType, EventModuleDef> = {

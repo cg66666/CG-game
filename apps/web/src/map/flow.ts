@@ -27,6 +27,7 @@ import {
   rollTravelEvent,
   scaleName,
   scheduleDetailRetries,
+  seekPerson,
   taskKey,
   travelTo,
   wander,
@@ -344,7 +345,7 @@ export function canTravelNow(s: ReturnType<typeof useGameStore.getState>): boole
 }
 
 /**
- * 一次游历 / 赶路收尾（引擎 finishJourney）：熟人推演、同行者身故或离开、听听有没有死讯。
+ * 一次游历 / 赶路 / 寻访收尾（引擎 finishJourney）：熟人推演、同行者身故或离开、听听有没有死讯。
  * 没遇事时立刻调；遇事时等事件处理完（或绕道之后）调。坐化了、没有地图、中途开了新游戏时不调。
  */
 function endJourney(seed: string): void {
@@ -377,6 +378,27 @@ export async function travel(cellId: string): Promise<void> {
     return
   }
   await startEvent(ev)
+}
+
+/**
+ * 寻访一位遇不到的熟人（人脉面板）：花时间（引擎 seekPerson）→ 在世就直接按熟人相遇处理，不出事件卡
+ * （找到他的那句话已在引擎给的 events 里）；他已去世、主角坐化或道境回档时没有事件，直接收尾。
+ */
+export async function seek(personId: string): Promise<void> {
+  const st = store()
+  if (!canTravelNow(st)) return
+  let r: ReturnType<typeof seekPerson>
+  try {
+    r = seekPerson(st.game, personId)
+  } catch (e) {
+    st.appendEntry('system', errorMessage(e))
+    return
+  }
+  const name = st.game.social.people.find((p) => p.id === personId)?.name ?? '故人'
+  store().appendEntry('action', `寻访${name}`)
+  store().commitResult({ game: r.game, events: r.events })
+  if (!r.event) return endJourney(r.game.seed)
+  await runEventToEnd(r.event)
 }
 
 /**
